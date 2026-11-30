@@ -8,9 +8,8 @@ from typing import Any
 
 import pytest
 
-from pilates.config.models import PilatesConfig, load_config
+from pilates.config.models import ForecastInterval, PilatesConfig, load_config
 from pilates.workflows.scope import (
-    ForecastInterval,
     StepScope,
     requires_prior_beam_linkstats_handoff,
     requires_prior_beam_skim_handoff,
