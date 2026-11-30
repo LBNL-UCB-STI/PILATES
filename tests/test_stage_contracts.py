@@ -28,8 +28,12 @@ def test_land_use_stage_sequences_native_urbansim_definitions() -> None:
 
 
 def test_vehicle_ownership_stage_sequences_native_atlas_definitions() -> None:
+    stage_source = _function_source(orchestrator.run_vehicle_ownership_stage)
+    init_source = _function_source(orchestrator.init_vehicle_fleet)
+    assert "_execute_atlas_subyear(" in stage_source
+    assert "_execute_atlas_subyear(" in init_source
     _assert_native_sequence(
-        orchestrator.run_vehicle_ownership_stage,
+        orchestrator._execute_atlas_subyear,
         ("atlas_preprocess", "atlas_run", "atlas_postprocess"),
     )
 

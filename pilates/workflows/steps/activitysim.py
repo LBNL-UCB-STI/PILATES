@@ -92,6 +92,12 @@ logger = logging.getLogger(__name__)
 
 def _land_use_enabled(state: object, *, settings: PilatesConfig | None = None) -> bool:
     """Return whether this invocation has a preceding UrbanSim producer."""
+    try:
+        is_enabled = state.is_enabled  # type: ignore[attr-defined]
+    except AttributeError:
+        is_enabled = None
+    if callable(is_enabled):
+        return bool(is_enabled("land_use"))
     if settings is None:
         try:
             settings = state.full_settings  # type: ignore[attr-defined]

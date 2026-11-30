@@ -7,6 +7,7 @@ Consist-specific identity and facet mapping lives in pilates.workflows.consist_m
 
 import argparse
 import copy
+from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
@@ -66,6 +67,14 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 # RUN-LEVEL CONFIGURATION
 # =============================================================================
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastInterval:
+    """Half-open ``(start_year, forecast_year]`` simulation interval."""
+
+    start_year: int
+    forecast_year: int
 
 
 class ModelSelection(BaseModel):
@@ -755,10 +764,8 @@ class PilatesConfig(BaseModel):
                     )
         return self
 
-    def forecast_intervals(self) -> tuple[Any, ...]:
+    def forecast_intervals(self) -> tuple[ForecastInterval, ...]:
         """Compute ordered ``(start_year, forecast_year)`` simulation intervals."""
-        from pilates.workflows.scope import ForecastInterval
-
         if self.run.start_year > self.run.end_year:
             return ()
         if self.run.max_year_intervals is not None and self.run.max_year_intervals <= 0:

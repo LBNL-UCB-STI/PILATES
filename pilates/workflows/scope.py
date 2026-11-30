@@ -6,16 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+
 if TYPE_CHECKING:
     from pilates.config.models import SettingsLike
-
-
-@dataclass(frozen=True, slots=True)
-class ForecastInterval:
-    """Half-open ``(start_year, forecast_year]`` simulation interval."""
-
-    start_year: int
-    forecast_year: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +107,7 @@ def effective_supply_demand_iterations(
     settings: SettingsLike, iteration: int = 0
 ) -> int:
     """Return supply-demand iteration count after applying BEAM-only clamping."""
+    from pilates.utils.io import get_activity_demand_model
     from pilates.utils.settings_helper import get as get_setting
 
     raw_iters = get_setting(settings, "run.supply_demand_iters", 1)
@@ -121,7 +115,7 @@ def effective_supply_demand_iterations(
     run_models = get_setting(settings, "run.models", None)
     if (
         run_models is not None
-        and run_models.activity_demand is None
+        and get_activity_demand_model(settings) is None
         and configured_iters > 1
     ):
         return max(1, int(iteration) + 1)
