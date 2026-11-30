@@ -1365,7 +1365,9 @@ class ActivitysimPostprocessor(GenericPostprocessor):
 
         new_df = pd.read_parquet(target_path)
         tmp_target = target_path.with_suffix(".parquet.tmp")
-        with pq.ParquetWriter(tmp_target, prior_schema) as writer:
+        writer: Optional[pq.ParquetWriter] = None
+        writer_schema: Optional[pa.Schema] = None
+        try:
             for batch in pf.iter_batches(batch_size=262_144):
                 chunk_df = batch.to_pandas()
                 if "household_id" in chunk_df.columns:
@@ -1374,17 +1376,26 @@ class ActivitysimPostprocessor(GenericPostprocessor):
                     keep_mask = ~chunk_df.index.isin(replanned_hh_ids)
                 filtered = chunk_df.loc[keep_mask]
                 if not filtered.empty:
-                    writer.write_table(
-                        pa.Table.from_pandas(
-                            filtered, schema=prior_schema, preserve_index=True
-                        )
-                    )
+                    table = pa.Table.from_pandas(filtered, preserve_index=True)
+                    if writer is None:
+                        writer_schema = table.schema
+                        writer = pq.ParquetWriter(tmp_target, writer_schema)
+                    elif table.schema != writer_schema:
+                        table = table.cast(writer_schema)
+                    writer.write_table(table)
             if not new_df.empty:
-                writer.write_table(
-                    pa.Table.from_pandas(
-                        new_df, schema=prior_schema, preserve_index=True
-                    )
-                )
+                table = pa.Table.from_pandas(new_df, preserve_index=True)
+                if writer is None:
+                    writer_schema = table.schema
+                    writer = pq.ParquetWriter(tmp_target, writer_schema)
+                elif table.schema != writer_schema:
+                    table = table.cast(writer_schema)
+                writer.write_table(table)
+            if writer is None:
+                writer = pq.ParquetWriter(tmp_target, prior_schema)
+        finally:
+            if writer is not None:
+                writer.close()
         os.replace(tmp_target, target_path)
         return file_sha256(target_path)
 
