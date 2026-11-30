@@ -43,6 +43,7 @@ from pilates.config.models import (
     admission_policy_fingerprint,
 )
 from pilates.urbansim.preprocessor import selected_urbansim_static_input_sources
+from pilates.urbansim.vacancy import resolve_urbansim_vacancy_policy
 from pilates.utils.settings_helper import get as get_setting
 from pilates.utils.state_access import current_year
 from pilates.workflows.artifact_keys import (
@@ -408,6 +409,7 @@ def build_urbansim_identity_config(settings: PilatesConfig) -> Dict[str, Any]:
     cfg = settings.urbansim
     if cfg is None:
         return {}
+    vacancy_policy, preserve_year_cutoff = resolve_urbansim_vacancy_policy(settings)
     return {
         "command_template": cfg.command_template,
         "input_file_template": cfg.input_file_template,
@@ -423,6 +425,8 @@ def build_urbansim_identity_config(settings: PilatesConfig) -> Dict[str, Any]:
             if cfg.admission is not None
             else None
         ),
+        "vacancy_policy": vacancy_policy.model_dump(),
+        "vacancy_preserve_year_cutoff": preserve_year_cutoff,
     }
 
 
@@ -1044,6 +1048,24 @@ def consist_step_meta(
                 resolved["identity_inputs"] = identity_inputs
             else:
                 resolved.pop("identity_inputs", None)
+        if model == "activitysim_postprocess":
+            land_use_model = get_setting(
+                settings,
+                "run.models.land_use",
+                default=get_setting(settings, "land_use_model"),
+            )
+            if (
+                isinstance(land_use_model, str)
+                and land_use_model.strip().lower() == "urbansim"
+            ):
+                usim_policy, usim_cutoff = resolve_urbansim_vacancy_policy(settings)
+                resolved["config"] = {
+                    **dict(resolved.get("config") or {}),
+                    "urbansim_vacancy_policy": {
+                        **usim_policy.model_dump(),
+                        "resolved_preserve_year_cutoff": usim_cutoff,
+                    },
+                }
         if model == "beam_preprocess":
             closure = ctx.get_runtime("beam_preprocess_identity_closure", default=None)
             if isinstance(closure, dict):

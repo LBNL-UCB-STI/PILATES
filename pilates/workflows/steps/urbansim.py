@@ -23,6 +23,7 @@ from pilates.urbansim.preprocessor import (
     stage_urbansim_run_workspace,
 )
 from pilates.urbansim.runner import UrbanSimLaunchContext, UrbansimRunner
+from pilates.urbansim.vacancy import summarize_urbansim_housing_stock
 from pilates.utils.consist_runtime import require_runtime_kwargs
 from pilates.utils.usim_h5 import create_usim_population_source_snapshot
 from pilates.workflows.artifact_keys import (
@@ -53,6 +54,7 @@ from .shared import (
     _native_contract_output_paths,
     _native_execution_options,
     _persisted_output_path,
+    _validation_context,
 )
 
 
@@ -108,22 +110,15 @@ def _urbansim_postprocess_native_output_paths(
     datastore_path = mutable_data_dir / get_usim_datastore_fname(settings, io="input")
     paths: Dict[str, Any] = {
         "usim_datastore_h5": datastore_path,
+        f"{USIM_INPUT_MERGED_PREFIX}{forecast_year}": datastore_path,
+        f"{USIM_INPUT_ARCHIVE_PREFIX}{forecast_year}": mutable_data_dir
+        / f"input_data_for_{forecast_year}_outputs.h5",
+        USIM_POPULATION_SOURCE_H5: _urbansim_population_source_path(
+            settings=settings,
+            state=state,
+            workspace=workspace,
+        ),
     }
-    input_name = settings.urbansim.input_file_template.format(
-        region_id=settings.urbansim.region_mappings["region_to_region_id"][
-            settings.run.region
-        ]
-    )
-    merged_path = mutable_data_dir / input_name
-    paths[f"{USIM_INPUT_MERGED_PREFIX}{forecast_year}"] = merged_path
-    paths[f"{USIM_INPUT_ARCHIVE_PREFIX}{forecast_year}"] = mutable_data_dir / (
-        f"input_data_for_{forecast_year}_outputs.h5"
-    )
-    paths[USIM_POPULATION_SOURCE_H5] = _urbansim_population_source_path(
-        settings=settings,
-        state=state,
-        workspace=workspace,
-    )
     return paths
 
 
@@ -156,8 +151,6 @@ def _resolve_urbansim_run_inputs(
         settings=settings,
         state=state,
     )
-    region = settings.run.region
-    region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
     mutable_data_dir = Path(workspace.get_usim_mutable_data_dir())
     output_datastore = Path(
         _urbansim_run_native_output_paths(
@@ -178,7 +171,7 @@ def _resolve_urbansim_run_inputs(
         optional_roles=(() if requires_beam_skim else (FINAL_SKIMS_OMX,)),
         logical_destinations={
             USIM_DATASTORE_H5: mutable_data_dir
-            / settings.urbansim.input_file_template.format(region_id=region_id),
+            / get_usim_datastore_fname(settings, io="input"),
             FINAL_SKIMS_OMX: mutable_data_dir / "final_skims.omx",
         },
         metadata={
@@ -268,11 +261,6 @@ def _native_urbansim_run(
     declared_outputs = _urbansim_run_native_output_paths(
         settings=settings, state=state, workspace=workspace
     )
-    from pilates.workflows.steps.shared import (
-        _persisted_output_path,
-        _validation_context,
-    )
-
     datastore = _persisted_output_path(
         {USIM_DATASTORE_H5: None},
         step_name="urbansim_run",
@@ -280,6 +268,22 @@ def _native_urbansim_run(
         declared_outputs=declared_outputs,
         workspace=workspace,
     )
+    stock_summary = summarize_urbansim_housing_stock(
+        datastore,
+        year=state.forecast_year,
+    )
+    if stock_summary is not None:
+        import logging
+
+        logging.getLogger(__name__).info(
+            "[urbansim_run] Forecast year %s housing summary: households=%s, "
+            "units=%s, unplaced=%s, vacancy=%.2f%%",
+            state.forecast_year,
+            f"{stock_summary.households:,}",
+            f"{stock_summary.final_units:,}",
+            f"{stock_summary.unplaced_units_found:,}",
+            stock_summary.final_vacancy * 100.0,
+        )
     projected = NativeUrbanSimRunOutputs(
         usim_datastore_h5=datastore,
         raw_outputs={USIM_FORECAST_OUTPUT: datastore},
@@ -345,11 +349,6 @@ def _native_urbansim_postprocess(
     declared_outputs = _urbansim_postprocess_native_output_paths(
         settings=settings, state=state, workspace=workspace
     )
-    from pilates.workflows.steps.shared import (
-        _persisted_output_path,
-        _validation_context,
-    )
-
     datastore = _persisted_output_path(
         {USIM_DATASTORE_H5: None},
         step_name="urbansim_postprocess",

@@ -5,6 +5,7 @@ import os
 
 from pilates.generic.runner import GenericRunner
 from pilates.urbansim.outputs import UrbanSimPreprocessOutputs, UrbanSimRunOutputs
+from pilates.utils.usim_h5 import resolve_urbansim_region_id
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +55,7 @@ class UrbansimRunner(
         settings = self.state.full_settings
         year = self.state.current_year
         forecast_year = self.state.forecast_year
-        region = settings.run.region
-        region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
+        region_id = resolve_urbansim_region_id(settings)
         land_use_freq = settings.run.land_use_freq
         skims_source = settings.run.models.travel
         formattable_usim_cmd = settings.urbansim.command_template

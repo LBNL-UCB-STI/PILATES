@@ -11,6 +11,9 @@ from typing import Any, Dict, Mapping, Optional
 import h5py
 import pandas as pd
 
+from pilates.config.models import SettingsLike
+from pilates.utils.settings_helper import get as get_setting
+
 USIM_POPULATION_HOUSEHOLDS_TABLE = "usim_population_households_table"
 USIM_POPULATION_PERSONS_TABLE = "usim_population_persons_table"
 USIM_POPULATION_JOBS_TABLE = "usim_population_jobs_table"
@@ -354,3 +357,50 @@ def reconcile_usim_population_table_paths(
                 f"missing={missing} available={available}"
             )
         return resolved
+
+
+def resolve_urbansim_region_id(settings: SettingsLike) -> str:
+    """Resolve the active UrbanSim region identifier from settings."""
+    urbansim_cfg = get_setting(settings, "urbansim")
+    region = get_setting(settings, "run.region")
+    if urbansim_cfg is not None and region:
+        region_map = get_setting(
+            urbansim_cfg, "region_mappings.region_to_region_id", {}
+        )
+        if isinstance(region_map, Mapping) and region in region_map:
+            mapped = region_map[region]
+            if mapped is not None and str(mapped).strip():
+                return str(mapped)
+
+    explicit_region_id = (
+        get_setting(urbansim_cfg, "region_id") if urbansim_cfg is not None else None
+    )
+    if explicit_region_id is not None and str(explicit_region_id).strip():
+        return str(explicit_region_id)
+
+    raise ValueError(
+        f"Could not resolve UrbanSim region_id for region={region!r} from "
+        "urbansim.region_mappings.region_to_region_id or urbansim.region_id."
+    )
+
+
+def get_usim_datastore_fname(
+    settings: SettingsLike,
+    io: str,
+    year: Optional[int] = None,
+) -> str:
+    """Construct the UrbanSim datastore filename for 'input' or 'output'."""
+    if io == "output":
+        if year is None:
+            raise ValueError("year is required when io='output'")
+        output_template = get_setting(settings, "urbansim.output_file_template")
+        if not output_template:
+            raise ValueError("urbansim.output_file_template is not configured")
+        return str(output_template).format(year=year)
+    if io == "input":
+        input_template = get_setting(settings, "urbansim.input_file_template")
+        if not input_template:
+            raise ValueError("urbansim.input_file_template is not configured")
+        region_id = resolve_urbansim_region_id(settings)
+        return str(input_template).format(region_id=region_id)
+    raise ValueError(f"Invalid io parameter: {io}. Must be either 'input' or 'output'")

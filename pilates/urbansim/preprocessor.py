@@ -9,10 +9,13 @@ import pandas as pd
 
 from pilates.config import PilatesConfig
 from pilates.urbansim.outputs import UrbanSimPreprocessOutputs
+from pilates.urbansim.vacancy import sanitize_urbansim_datastore_file
 from pilates.utils.admission_helpers import resolve_local_source_uri
 from pilates.utils.beam import get_beam_omx_skims_name
 from pilates.utils.path_utils import find_project_root
 from pilates.utils.settings_helper import get as get_setting
+from pilates.utils.state_access import current_year
+from pilates.utils.usim_h5 import get_usim_datastore_fname, resolve_urbansim_region_id
 from pilates.utils.zone_utils import resolve_canonical_zone_source_path
 from pilates.workflows.state_helpers import requires_prior_beam_skim_handoff
 
@@ -69,7 +72,7 @@ def selected_urbansim_static_input_sources(
     """
 
     region = settings.run.region
-    region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
+    region_id = resolve_urbansim_region_id(settings)
     source_dir = _urbansim_source_data_dir(settings)
     beam_inputs_root = _beam_input_root(settings)
     canonical_zone_source = Path(
@@ -109,14 +112,13 @@ def _mutable_urbansim_input_paths(
     settings: PilatesConfig,
     mutable_data_dir: Path,
 ) -> Dict[str, Path]:
-    region = settings.run.region
-    region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
+    region_id = resolve_urbansim_region_id(settings)
     mutable_dir = Path(mutable_data_dir)
 
     prepared_inputs: Dict[str, Path] = {}
     candidate_paths = {
         "usim_datastore_h5": mutable_dir
-        / settings.urbansim.input_file_template.format(region_id=region_id),
+        / get_usim_datastore_fname(settings, io="input"),
         "omx_skims": mutable_dir / f"skims_mpo_{region_id}.omx",
         "hh_size": mutable_dir / f"hsize_ct_{region_id}.csv",
         "income_rates": mutable_dir / f"income_rates_{region_id}.csv",
@@ -137,6 +139,7 @@ def _stage_declared_urbansim_datastore(
     settings: PilatesConfig,
     mutable_data_dir: Path,
     usim_datastore_h5: Path,
+    context_year: Optional[int] = None,
 ) -> Path:
     """Stage the bound datastore at UrbanSim's model-visible input path.
 
@@ -152,14 +155,20 @@ def _stage_declared_urbansim_datastore(
             f"UrbanSim preprocess requires the bound datastore H5 to exist: {source}"
         )
 
-    region = settings.run.region
-    region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
-    destination = mutable_data_dir / (
-        settings.urbansim.input_file_template.format(region_id=region_id)
-    )
+    destination = mutable_data_dir / get_usim_datastore_fname(settings, io="input")
     destination.parent.mkdir(parents=True, exist_ok=True)
     if source.resolve() != destination.resolve():
         shutil.copy2(source, destination)
+    sanitize_urbansim_datastore_file(
+        destination,
+        settings=settings,
+        context_year=context_year,
+        stage_label=(
+            f"urbansim_preprocess:y{context_year}"
+            if context_year is not None
+            else "urbansim_preprocess"
+        ),
+    )
     return destination
 
 
@@ -190,28 +199,9 @@ def stage_urbansim_run_workspace(
         settings=settings,
         mutable_data_dir=mutable_dir,
         usim_datastore_h5=Path(usim_datastore_h5),
-    )
-    for relative_name, source_path in selected_urbansim_static_input_sources(
-        settings,
-        workspace,
-    ):
-        if relative_name.startswith("canonical_zones/"):
-            continue
-        destination = mutable_dir / relative_name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_path, destination)
-
-    from pilates.utils.zone_utils import get_block_to_zone_mapping
-
-    mapping = get_block_to_zone_mapping(settings, state.start_year, workspace)
-    geoid_to_zone_path = mutable_dir / "geoid_to_zone.csv"
-    (
-        pd.DataFrame.from_dict(mapping, orient="index", columns=["zone_id"])
-        .rename_axis("GEOID")
-        .to_csv(geoid_to_zone_path)
+        context_year=current_year(state),
     )
 
-    updated_skims_path: Optional[Path] = None
     explicit_skims_path = (
         Path(final_skims_omx)
         if final_skims_omx is not None and Path(final_skims_omx).is_file()
@@ -232,14 +222,38 @@ def stage_urbansim_run_workspace(
             "to an existing path: %s. Keeping the configured base OMX.",
             final_skims_omx,
         )
+
+    region_id = resolve_urbansim_region_id(settings)
+    skims_rel_name = f"skims_mpo_{region_id}.omx"
+    for relative_name, source_path in selected_urbansim_static_input_sources(
+        settings,
+        workspace,
+    ):
+        if relative_name.startswith("canonical_zones/"):
+            continue
+        if explicit_skims_path is not None and relative_name == skims_rel_name:
+            continue
+        destination = mutable_dir / relative_name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_path, destination)
+
+    from pilates.utils.zone_utils import get_block_to_zone_mapping
+
+    mapping = get_block_to_zone_mapping(settings, state.start_year, workspace)
+    geoid_to_zone_path = mutable_dir / "geoid_to_zone.csv"
+    (
+        pd.DataFrame.from_dict(mapping, orient="index", columns=["zone_id"])
+        .rename_axis("GEOID")
+        .to_csv(geoid_to_zone_path)
+    )
+
+    updated_skims_path: Optional[Path] = None
     if explicit_skims_path is not None:
         logger.info(
             "[UrbansimRunner] Using explicit final_skims_omx artifact: %s",
             explicit_skims_path,
         )
-        region = settings.run.region
-        region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
-        destination = mutable_dir / f"skims_mpo_{region_id}.omx"
+        destination = mutable_dir / skims_rel_name
         logger.info("Copying skims from %s to %s", explicit_skims_path, destination)
         shutil.copy2(explicit_skims_path, destination)
         updated_skims_path = destination
@@ -271,15 +285,9 @@ def resolve_urbansim_initial_datastore_source_path(
     if urbansim_cfg is None:
         return source_uri_path
 
-    region = get_setting(settings, "run.region")
-    if not region:
-        return source_uri_path
-
-    region_map = (
-        get_setting(urbansim_cfg, "region_mappings.region_to_region_id", {}) or {}
-    )
-    region_id = region_map.get(region) if isinstance(region_map, dict) else None
-    if region_id is None:
+    try:
+        region_id = resolve_urbansim_region_id(settings)
+    except ValueError:
         return source_uri_path
 
     if not get_setting(urbansim_cfg, "local_data_input_folder"):
