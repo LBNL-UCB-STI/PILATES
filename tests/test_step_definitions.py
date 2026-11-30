@@ -183,6 +183,8 @@ def test_native_step_definition_registry_is_complete_and_consist_resolvable(
         "atlas_run",
         "atlas_postprocess",
         "activitysim_preprocess",
+        "asim_align_zones",
+        "asim_stage_pop",
         "activitysim_run",
         "activitysim_postprocess",
         "beam_preprocess",
@@ -211,6 +213,8 @@ def test_native_step_definition_registry_is_complete_and_consist_resolvable(
         "atlas_preprocess",
         "atlas_postprocess",
         "activitysim_preprocess",
+        "asim_align_zones",
+        "asim_stage_pop",
         "beam_preprocess",
         "beam_full_skim",
     ):
@@ -232,9 +236,14 @@ def test_native_step_definition_registry_is_complete_and_consist_resolvable(
             },
         )
 
-        assert contract.name == f"{name}__y2030__i1__phase_run"
+        expected_contract_name = (
+            "asim_align_zones__y2030__phase_run"
+            if name == "asim_align_zones"
+            else f"{name}__y2030__i1__phase_run"
+        )
+        assert contract.name == expected_contract_name
         assert contract.model == (
-            "activitysim" if name.startswith("activitysim_") else name
+            "activitysim" if name.startswith(("activitysim_", "asim_")) else name
         )
         assert contract.input_binding == "paths"
 
@@ -300,6 +309,8 @@ def test_native_step_definitions_classify_every_executable_input_contract() -> N
         "beam_postprocess": "adapter",
         "beam_full_skim": "adapter",
         "activitysim_preprocess": "adapter",
+        "asim_align_zones": "adapter",
+        "asim_stage_pop": "adapter",
         "activitysim_run": "adapter",
         "activitysim_postprocess": "adapter",
         "urbansim_run": "payload",
@@ -532,6 +543,10 @@ def test_native_steps_declare_static_consist_metadata() -> None:
                 USIM_POPULATION_SOURCE_H5,
                 USIM_DATASTORE_CURRENT_H5,
                 USIM_DATASTORE_BASE_H5,
+                "prior_households_asim_out",
+                "prior_persons_asim_out",
+                "prior_tours_asim_out",
+                "prior_trips_asim_out",
             },
             "schema_outputs": {
                 USIM_DATASTORE_H5,

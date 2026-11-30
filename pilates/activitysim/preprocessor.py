@@ -338,6 +338,85 @@ def _resolve_preprocessor_workers(num_tasks: int) -> int:
     return max(1, workers)
 
 
+def _stage_omx_skims(
+    settings: PilatesConfig,
+    workspace: "Workspace",
+    final_skims_omx: Optional[Union[str, Path]] = None,
+) -> Path:
+    """Stage ``skims.omx`` into ActivitySim's mutable data directory."""
+    skims_fname = get_setting(settings, "beam.omx_skims_name", "skims.omx")
+    if final_skims_omx is not None:
+        path_to_beam_skims = str(final_skims_omx)
+    else:
+        path_to_beam_skims = os.path.join(
+            workspace.get_beam_exchange_dir(), skims_fname
+        )
+
+    if not os.path.exists(path_to_beam_skims):
+        from pilates.activitysim.admission import (
+            ActivitySimInputAdmissionError,
+            has_initial_skims_admission_policy,
+        )
+
+        if has_initial_skims_admission_policy(settings):
+            policy = settings.activitysim.admission.initial_skims
+            if policy is not None and policy.mode == "strict":
+                raise ActivitySimInputAdmissionError(
+                    "ActivitySim initial skims admission policy is strict, "
+                    "but no staged skims exist in workspace and silent fallback "
+                    "to production skims is prohibited: "
+                    f"{path_to_beam_skims}"
+                )
+        logger.info(
+            "[ActivitysimPreprocessor] BEAM skims not found in current workspace. Copying from production."
+        )
+        try:
+            from pilates.beam.preprocessor import BeamPreprocessor
+
+            beam_production_path = BeamPreprocessor._find_beam_production_path(
+                settings, settings.run.region
+            )
+        except Exception:
+            beam_production_path = os.path.abspath(
+                os.path.join(
+                    find_project_root(),
+                    "pilates",
+                    "beam",
+                    "production",
+                    settings.run.region,
+                )
+            )
+        os.makedirs(os.path.dirname(path_to_beam_skims), exist_ok=True)
+        shutil.copyfile(
+            os.path.join(beam_production_path, skims_fname),
+            path_to_beam_skims,
+        )
+
+    if not os.path.exists(path_to_beam_skims):
+        raise FileNotFoundError(
+            "ActivitySim OMX skims could not be staged because no BEAM "
+            f"skims file exists at {path_to_beam_skims}. "
+            "Legacy raw-BEAM-CSV skim building has been removed."
+        )
+
+    skims_loc = Path(workspace.get_asim_mutable_data_dir()) / "skims.omx"
+    skims_loc.parent.mkdir(parents=True, exist_ok=True)
+    if _should_refresh_skims_copy(path_to_beam_skims, str(skims_loc)):
+        shutil.copyfile(path_to_beam_skims, skims_loc)
+        logger.info(
+            "Refreshed ActivitySim skims OMX from BEAM source: %s -> %s",
+            path_to_beam_skims,
+            skims_loc,
+        )
+    else:
+        skims_loc.touch()
+        logger.debug(
+            "Reusing existing ActivitySim skims OMX (no BEAM source change): %s",
+            skims_loc,
+        )
+    return skims_loc
+
+
 class ActivitysimPreprocessor(GenericPreprocessor):
     """
     ActivitySim-specific preprocessor that consolidates all preprocessing steps.
@@ -499,81 +578,12 @@ class ActivitysimPreprocessor(GenericPreprocessor):
                     "handoff after BEAM has run."
                 )
 
-            # Ensure BEAM input data is present, even if Initialization was skipped or incomplete
-            if explicit_skims_path is None and not os.path.exists(
-                path_to_beam_skims_in_current_run_workspace
-            ):
-                from pilates.activitysim.admission import (
-                    ActivitySimInputAdmissionError,
-                    has_initial_skims_admission_policy,
-                )
-
-                if has_initial_skims_admission_policy(settings):
-                    policy = settings.activitysim.admission.initial_skims
-                    if policy is not None and policy.mode == "strict":
-                        raise ActivitySimInputAdmissionError(
-                            "ActivitySim initial skims admission policy is strict, "
-                            "but no staged skims exist in workspace and silent fallback "
-                            "to production skims is prohibited: "
-                            f"{path_to_beam_skims_in_current_run_workspace}"
-                        )
-                logger.info(
-                    "[ActivitysimPreprocessor] BEAM skims not found in current workspace. Copying from production."
-                )
-                try:
-                    from pilates.beam.preprocessor import BeamPreprocessor
-
-                    beam_production_path = BeamPreprocessor._find_beam_production_path(
-                        settings, settings.run.region
-                    )
-                except Exception:
-                    beam_production_path = os.path.abspath(
-                        os.path.join(
-                            find_project_root(),
-                            "pilates",
-                            "beam",
-                            "production",
-                            settings.run.region,
-                        )
-                    )
-                dest_dir = os.path.dirname(path_to_beam_skims_in_current_run_workspace)
-                os.makedirs(dest_dir, exist_ok=True)
-                shutil.copyfile(
-                    os.path.join(beam_production_path, skims_fname),
-                    path_to_beam_skims_in_current_run_workspace,
-                )
-
-            if os.path.exists(path_to_beam_skims_in_current_run_workspace):
-                skims_loc = os.path.join(
-                    workspace.get_asim_mutable_data_dir(), "skims.omx"
-                )
-                os.makedirs(os.path.dirname(skims_loc), exist_ok=True)
-                if _should_refresh_skims_copy(
-                    path_to_beam_skims_in_current_run_workspace, skims_loc
-                ):
-                    shutil.copyfile(
-                        path_to_beam_skims_in_current_run_workspace, skims_loc
-                    )
-                    logger.info(
-                        "Refreshed ActivitySim skims OMX from BEAM source: %s -> %s",
-                        path_to_beam_skims_in_current_run_workspace,
-                        skims_loc,
-                    )
-                else:
-                    Path(skims_loc).touch()
-                    logger.debug(
-                        "Reusing existing ActivitySim skims OMX (no BEAM source change): %s",
-                        skims_loc,
-                    )
-            else:
-                raise FileNotFoundError(
-                    "ActivitySim OMX skims could not be staged because no BEAM "
-                    "skims file exists at "
-                    f"{path_to_beam_skims_in_current_run_workspace}. "
-                    "Legacy raw-BEAM-CSV skim building has been removed."
-                )
-
-            resolved_skims_path = artifact_to_path(skims_loc, workspace)
+            skims_loc = _stage_omx_skims(
+                settings,
+                workspace,
+                final_skims_omx=explicit_skims_path,
+            )
+            resolved_skims_path = artifact_to_path(str(skims_loc), workspace)
             if resolved_skims_path is not None:
                 skims_omx_path = Path(resolved_skims_path)
         else:
@@ -2018,62 +2028,17 @@ def create_asim_data_from_h5(
         usim_store_path,
     )
 
-    def _requires_exact_population_year() -> bool:
-        land_use_enabled = get_setting(settings, "run.models.land_use") is not None
-        is_start_year = getattr(state, "is_start_year", None)
-        if not land_use_enabled or not callable(is_start_year):
-            return False
-        try:
-            return not bool(is_start_year())
-        except Exception:
-            return False
-
-    target_year = getattr(state, "forecast_year", None)
-    if target_year is None:
-        target_year = getattr(state, "year", None)
-    resolved_table_keys = reconcile_usim_population_table_paths(
-        h5_path=usim_store_path,
-        year=target_year,
-        require_exact_year=_requires_exact_population_year(),
-        provided_paths=(
-            None
-            if resolved_h5_table_paths is None
-            else {
-                USIM_POPULATION_HOUSEHOLDS_TABLE: resolved_h5_table_paths.get(
-                    "households"
-                ),
-                USIM_POPULATION_PERSONS_TABLE: resolved_h5_table_paths.get("persons"),
-                USIM_POPULATION_JOBS_TABLE: resolved_h5_table_paths.get("jobs"),
-                USIM_POPULATION_BLOCKS_TABLE: resolved_h5_table_paths.get("blocks"),
-            }
-        ),
+    tables = _load_usim_h5_tables(
+        settings,
+        state,
+        usim_store_path,
+        ("households", "persons", "jobs", "blocks"),
+        resolved_h5_table_paths=resolved_h5_table_paths,
     )
-    resolved_h5_table_paths = {
-        "households": resolved_table_keys[USIM_POPULATION_HOUSEHOLDS_TABLE],
-        "persons": resolved_table_keys[USIM_POPULATION_PERSONS_TABLE],
-        "jobs": resolved_table_keys[USIM_POPULATION_JOBS_TABLE],
-        "blocks": resolved_table_keys[USIM_POPULATION_BLOCKS_TABLE],
-    }
-    logger.info(
-        "ActivitySim preprocess UrbanSim tables: households=%s persons=%s jobs=%s blocks=%s",
-        resolved_h5_table_paths.get("households"),
-        resolved_h5_table_paths.get("persons"),
-        resolved_h5_table_paths.get("jobs"),
-        resolved_h5_table_paths.get("blocks"),
-    )
-    store = pd.HDFStore(usim_store_path, mode="r")
-    try:
-        households = store[resolved_h5_table_paths["households"]]
-        persons = store[resolved_h5_table_paths["persons"]]
-        jobs = store[resolved_h5_table_paths["jobs"]]
-        blocks = store[resolved_h5_table_paths["blocks"]]
-    finally:
-        store.close()
-    _log_activitysim_usim_input_tables(
-        h5_path=usim_store_path,
-        resolved_table_paths=resolved_h5_table_paths,
-        start_year=getattr(state, "start_year", None),
-    )
+    households = tables["households"]
+    persons = tables["persons"]
+    jobs = tables["jobs"]
+    blocks = tables["blocks"]
 
     # Add zone id to blocks table
     blocks[asim_zone_id_col] = blocks.index.map(block_to_zone_map)
@@ -2280,55 +2245,11 @@ def align_asim_zones(
     }
 
     if prepare_omx_skims:
-        skims_fname = get_setting(settings, "beam.omx_skims_name", "skims.omx")
-        if final_skims_omx is not None:
-            path_to_beam_skims = str(final_skims_omx)
-        else:
-            path_to_beam_skims = os.path.join(
-                workspace.get_beam_exchange_dir(), skims_fname
-            )
-        if not os.path.exists(path_to_beam_skims):
-            from pilates.activitysim.admission import (
-                ActivitySimInputAdmissionError,
-                has_initial_skims_admission_policy,
-            )
-
-            if has_initial_skims_admission_policy(settings):
-                policy = settings.activitysim.admission.initial_skims
-                if policy is not None and policy.mode == "strict":
-                    raise ActivitySimInputAdmissionError(
-                        "ActivitySim initial skims admission policy is strict, "
-                        "but no staged skims exist in workspace and silent fallback "
-                        "to production skims is prohibited: "
-                        f"{path_to_beam_skims}"
-                    )
-            try:
-                from pilates.beam.preprocessor import BeamPreprocessor
-
-                beam_production_path = BeamPreprocessor._find_beam_production_path(
-                    settings, settings.run.region
-                )
-            except Exception:
-                beam_production_path = os.path.abspath(
-                    os.path.join(
-                        find_project_root(),
-                        "pilates",
-                        "beam",
-                        "production",
-                        settings.run.region,
-                    )
-                )
-            os.makedirs(os.path.dirname(path_to_beam_skims), exist_ok=True)
-            shutil.copyfile(
-                os.path.join(beam_production_path, skims_fname),
-                path_to_beam_skims,
-            )
-        skims_loc = output_dir / "skims.omx"
-        if _should_refresh_skims_copy(path_to_beam_skims, str(skims_loc)):
-            shutil.copyfile(path_to_beam_skims, skims_loc)
-        else:
-            skims_loc.touch()
-        outputs["skims_omx_in"] = skims_loc
+        outputs["skims_omx_in"] = _stage_omx_skims(
+            settings,
+            workspace,
+            final_skims_omx=final_skims_omx,
+        )
 
     return outputs
 

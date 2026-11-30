@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Mapping
 
@@ -584,20 +585,12 @@ def _asim_stage_pop_resolver(
     # On inner iterations > 0, prefer the latest post-processed H5 datastore if present
     # so updated work/school locations from prior iterations are staged.
     if (state.iteration or 0) > 0 and active_sim_state.land_use.current_h5 is not None:
-        active_sim_state = SimState(
-            land_use=type(active_sim_state.land_use)(
-                current_h5=active_sim_state.land_use.current_h5,
-                prior_h5=active_sim_state.land_use.prior_h5,
-                merged_h5=active_sim_state.land_use.merged_h5,
-                forecast_output=active_sim_state.land_use.forecast_output,
+        active_sim_state = replace(
+            active_sim_state,
+            land_use=replace(
+                active_sim_state.land_use,
                 population_source=active_sim_state.land_use.current_h5,
             ),
-            atlas=active_sim_state.atlas,
-            asim_zone=active_sim_state.asim_zone,
-            demand=active_sim_state.demand,
-            network=active_sim_state.network,
-            inexus_outputs=active_sim_state.inexus_outputs,
-            extras=active_sim_state.extras,
         )
     logical_destinations = dict(
         ActivitysimPreprocessor.declared_expected_inputs(settings, state, workspace)
@@ -809,15 +802,7 @@ def _activitysim_postprocess_resolver(
                 logical_dests[role_name] = str(prior_dir / f"{role_name}.parquet")
                 added_prior_roles.append(role_name)
         if added_prior_roles:
-            active_sim_state = SimState(
-                land_use=active_sim_state.land_use,
-                atlas=active_sim_state.atlas,
-                asim_zone=active_sim_state.asim_zone,
-                demand=active_sim_state.demand,
-                network=active_sim_state.network,
-                inexus_outputs=active_sim_state.inexus_outputs,
-                extras=extra_candidates,
-            )
+            active_sim_state = replace(active_sim_state, extras=extra_candidates)
             optional_roles = tuple(dict.fromkeys((*optional_roles, *added_prior_roles)))
 
     resolved = _native_activitysim_step_inputs(
@@ -1106,38 +1091,21 @@ def _project_asim_align_zones_outputs(
     declared_outputs = asim_align_zones_output_paths(
         settings=settings, state=state, workspace=workspace
     )
-    projected: Dict[str, Path] = {
-        ASIM_LAND_USE_IN: _persisted_output_path(
+    required = (ASIM_LAND_USE_IN, ASIM_MAPPED_JOBS, ASIM_MAPPED_BLOCKS)
+    keys = [
+        *required,
+        *([ASIM_OMX_SKIMS] if ASIM_OMX_SKIMS in outputs else []),
+    ]
+    return {
+        key: _persisted_output_path(
             outputs,
             step_name="asim_align_zones",
-            key=ASIM_LAND_USE_IN,
-            declared_outputs=declared_outputs,
-            workspace=workspace,
-        ),
-        ASIM_MAPPED_JOBS: _persisted_output_path(
-            outputs,
-            step_name="asim_align_zones",
-            key=ASIM_MAPPED_JOBS,
-            declared_outputs=declared_outputs,
-            workspace=workspace,
-        ),
-        ASIM_MAPPED_BLOCKS: _persisted_output_path(
-            outputs,
-            step_name="asim_align_zones",
-            key=ASIM_MAPPED_BLOCKS,
-            declared_outputs=declared_outputs,
-            workspace=workspace,
-        ),
-    }
-    if ASIM_OMX_SKIMS in outputs:
-        projected[ASIM_OMX_SKIMS] = _persisted_output_path(
-            outputs,
-            step_name="asim_align_zones",
-            key=ASIM_OMX_SKIMS,
+            key=key,
             declared_outputs=declared_outputs,
             workspace=workspace,
         )
-    return projected
+        for key in keys
+    }
 
 
 def _project_asim_stage_pop_outputs(
@@ -1153,20 +1121,14 @@ def _project_asim_stage_pop_outputs(
         settings=settings, state=state, workspace=workspace
     )
     return {
-        ASIM_HOUSEHOLDS_IN: _persisted_output_path(
+        key: _persisted_output_path(
             outputs,
             step_name="asim_stage_pop",
-            key=ASIM_HOUSEHOLDS_IN,
+            key=key,
             declared_outputs=declared_outputs,
             workspace=workspace,
-        ),
-        ASIM_PERSONS_IN: _persisted_output_path(
-            outputs,
-            step_name="asim_stage_pop",
-            key=ASIM_PERSONS_IN,
-            declared_outputs=declared_outputs,
-            workspace=workspace,
-        ),
+        )
+        for key in (ASIM_HOUSEHOLDS_IN, ASIM_PERSONS_IN)
     }
 
 
@@ -1270,6 +1232,42 @@ def _project_activitysim_postprocess_outputs(
     return projected
 
 
+def _preflight_initial_skims_if_needed(
+    *,
+    settings: PilatesConfig,
+    workspace: Workspace,
+    final_skims_omx: Path | None,
+) -> None:
+    from pilates.activitysim.admission import (
+        has_initial_skims_admission_policy,
+        preflight_activitysim_initial_skims_admission,
+    )
+    from pilates.utils import consist_runtime as cr
+    from pilates.utils.admission_helpers import (
+        extract_admission_reports,
+        resolve_tracker_report_dir,
+    )
+
+    if has_initial_skims_admission_policy(settings):
+        active_tracker = cr.current_tracker()
+        existing_reports = extract_admission_reports(cr.current_run())
+        report_dir = resolve_tracker_report_dir(
+            active_tracker,
+            fallback=workspace.full_path,
+        )
+        preflight_activitysim_initial_skims_admission(
+            settings=settings,
+            metadata_logger=active_tracker,
+            tracker=active_tracker,
+            workspace_path=Path(workspace.full_path),
+            report_dir=report_dir,
+            existing_admission_reports=existing_reports,
+            explicit_skims_path=(
+                Path(final_skims_omx) if final_skims_omx is not None else None
+            ),
+        )
+
+
 @define_step(
     model="activitysim",
     name_template="activitysim_preprocess__y{year}__i{iteration}__phase_{phase}",
@@ -1303,34 +1301,11 @@ def _activitysim_preprocess_callable(
         settings=settings, state=state
     )
     if prepare_omx_skims:
-        from pilates.activitysim.admission import (
-            has_initial_skims_admission_policy,
-            preflight_activitysim_initial_skims_admission,
+        _preflight_initial_skims_if_needed(
+            settings=settings,
+            workspace=workspace,
+            final_skims_omx=final_skims_omx,
         )
-        from pilates.utils import consist_runtime as cr
-        from pilates.utils.admission_helpers import (
-            extract_admission_reports,
-            resolve_tracker_report_dir,
-        )
-
-        if has_initial_skims_admission_policy(settings):
-            active_tracker = cr.current_tracker()
-            existing_reports = extract_admission_reports(cr.current_run())
-            report_dir = resolve_tracker_report_dir(
-                active_tracker,
-                fallback=workspace.full_path,
-            )
-            preflight_activitysim_initial_skims_admission(
-                settings=settings,
-                metadata_logger=active_tracker,
-                tracker=active_tracker,
-                workspace_path=Path(workspace.full_path),
-                report_dir=report_dir,
-                existing_admission_reports=existing_reports,
-                explicit_skims_path=(
-                    Path(final_skims_omx) if final_skims_omx is not None else None
-                ),
-            )
     preprocess_kwargs: dict[str, Any] = {
         "population_source_h5_path": str(usim_population_source_h5),
         "prepare_omx_skims": prepare_omx_skims,
@@ -1393,34 +1368,11 @@ def _asim_align_zones_callable(
         settings=settings, state=state
     )
     if prepare_omx_skims:
-        from pilates.activitysim.admission import (
-            has_initial_skims_admission_policy,
-            preflight_activitysim_initial_skims_admission,
+        _preflight_initial_skims_if_needed(
+            settings=settings,
+            workspace=workspace,
+            final_skims_omx=final_skims_omx,
         )
-        from pilates.utils import consist_runtime as cr
-        from pilates.utils.admission_helpers import (
-            extract_admission_reports,
-            resolve_tracker_report_dir,
-        )
-
-        if has_initial_skims_admission_policy(settings):
-            active_tracker = cr.current_tracker()
-            existing_reports = extract_admission_reports(cr.current_run())
-            report_dir = resolve_tracker_report_dir(
-                active_tracker,
-                fallback=workspace.full_path,
-            )
-            preflight_activitysim_initial_skims_admission(
-                settings=settings,
-                metadata_logger=active_tracker,
-                tracker=active_tracker,
-                workspace_path=Path(workspace.full_path),
-                report_dir=report_dir,
-                existing_admission_reports=existing_reports,
-                explicit_skims_path=(
-                    Path(final_skims_omx) if final_skims_omx is not None else None
-                ),
-            )
     align_asim_zones(
         settings=settings,
         state=state,
@@ -1585,6 +1537,10 @@ def _activitysim_run_callable(
         USIM_POPULATION_SOURCE_H5,
         USIM_DATASTORE_CURRENT_H5,
         USIM_DATASTORE_BASE_H5,
+        "prior_households_asim_out",
+        "prior_persons_asim_out",
+        "prior_tours_asim_out",
+        "prior_trips_asim_out",
     ),
     outputs=[USIM_DATASTORE_H5, *ASIM_REQUIRED_RUN_OUTPUT_KEYS],
     schema_outputs=[

@@ -41,7 +41,7 @@ def test_vehicle_ownership_stage_sequences_native_atlas_definitions() -> None:
 def test_activity_demand_phase_sequences_native_activitysim_definitions() -> None:
     _assert_native_sequence(
         orchestrator.run_activity_demand_phase,
-        ("activitysim_preprocess", "activitysim_run", "activitysim_postprocess"),
+        ("asim_stage_pop", "activitysim_run", "activitysim_postprocess"),
     )
 
 

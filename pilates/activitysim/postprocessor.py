@@ -5,6 +5,8 @@ from pathlib import Path
 
 from consist.digest import file_sha256
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import os
 from typing import Tuple, Optional, Dict, Any, Mapping
 
@@ -1331,7 +1333,11 @@ class ActivitysimPostprocessor(GenericPostprocessor):
 
     @staticmethod
     def _extract_replanned_household_ids(households_path: Path) -> set[Any]:
-        hh_df = pd.read_parquet(households_path)
+        schema_names = set(pq.read_schema(households_path).names)
+        hh_df = pd.read_parquet(
+            households_path,
+            columns=["household_id"] if "household_id" in schema_names else [],
+        )
         if "household_id" in hh_df.columns:
             return set(hh_df["household_id"].dropna().tolist())
         return set(hh_df.index.dropna().tolist())
@@ -1344,18 +1350,36 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         replanned_hh_ids: set[Any],
         output_key: str,
     ) -> str:
-        prior_df = pd.read_parquet(prior_path)
-        new_df = pd.read_parquet(target_path)
         if not replanned_hh_ids:
             return file_sha256(target_path)
-        if "household_id" in prior_df.columns:
-            keep_mask = ~prior_df["household_id"].isin(replanned_hh_ids)
-        elif output_key == "households_asim_out":
-            keep_mask = ~prior_df.index.isin(replanned_hh_ids)
-        else:
-            keep_mask = pd.Series(True, index=prior_df.index)
-        merged = pd.concat([prior_df.loc[keep_mask], new_df])
-        merged.to_parquet(target_path, index=True)
+
+        pf = pq.ParquetFile(prior_path)
+        prior_schema = pf.schema_arrow
+        if (
+            output_key != "households_asim_out"
+            and "household_id" not in prior_schema.names
+        ):
+            raise ValueError(
+                f"Subsample merge for {output_key} requires 'household_id' column in {prior_path}"
+            )
+
+        new_df = pd.read_parquet(target_path)
+        tmp_target = target_path.with_suffix(".parquet.tmp")
+        with pq.ParquetWriter(tmp_target, prior_schema) as writer:
+            for batch in pf.iter_batches(batch_size=262_144):
+                chunk_df = batch.to_pandas()
+                if "household_id" in chunk_df.columns:
+                    keep_mask = ~chunk_df["household_id"].isin(replanned_hh_ids)
+                else:
+                    keep_mask = ~chunk_df.index.isin(replanned_hh_ids)
+                filtered = chunk_df.loc[keep_mask]
+                if not filtered.empty:
+                    writer.write_table(
+                        pa.Table.from_pandas(filtered, schema=prior_schema)
+                    )
+            if not new_df.empty:
+                writer.write_table(pa.Table.from_pandas(new_df, schema=prior_schema))
+        os.replace(tmp_target, target_path)
         return file_sha256(target_path)
 
     def _postprocess(
@@ -1470,30 +1494,31 @@ class ActivitysimPostprocessor(GenericPostprocessor):
                 replanned_hh_ids = self._extract_replanned_household_ids(
                     Path(hh_target)
                 )
-            for merge_key in (
-                "households_asim_out",
-                "persons_asim_out",
-                "tours_asim_out",
-                "trips_asim_out",
-            ):
-                prior_path_str = prior_demand_outputs.get(merge_key)
-                target_path_str = processed_outputs.get(merge_key)
-                if (
-                    prior_path_str
-                    and target_path_str
-                    and os.path.exists(prior_path_str)
-                    and os.path.exists(target_path_str)
-                    and os.path.abspath(prior_path_str)
-                    != os.path.abspath(target_path_str)
+            if replanned_hh_ids:
+                for merge_key in (
+                    "households_asim_out",
+                    "persons_asim_out",
+                    "tours_asim_out",
+                    "trips_asim_out",
                 ):
-                    processed_output_hashes[merge_key] = (
-                        self._merge_subsample_table_by_household_id(
-                            prior_path=Path(prior_path_str),
-                            target_path=Path(target_path_str),
-                            replanned_hh_ids=replanned_hh_ids,
-                            output_key=merge_key,
+                    prior_path_str = prior_demand_outputs.get(merge_key)
+                    target_path_str = processed_outputs.get(merge_key)
+                    if (
+                        prior_path_str
+                        and target_path_str
+                        and os.path.exists(prior_path_str)
+                        and os.path.exists(target_path_str)
+                        and os.path.abspath(prior_path_str)
+                        != os.path.abspath(target_path_str)
+                    ):
+                        processed_output_hashes[merge_key] = (
+                            self._merge_subsample_table_by_household_id(
+                                prior_path=Path(prior_path_str),
+                                target_path=Path(target_path_str),
+                                replanned_hh_ids=replanned_hh_ids,
+                                output_key=merge_key,
+                            )
                         )
-                    )
 
         return ActivitySimPostprocessOutputs(
             usim_datastore_h5=Path(usim_datastore_h5) if usim_datastore_h5 else None,

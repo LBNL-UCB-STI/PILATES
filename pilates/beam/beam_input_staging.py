@@ -1609,14 +1609,15 @@ def merge_replanned_asim_files(
     )
 
     is_full_replan = (cfg.current_inner_iter == 0) or (cfg.replan_hh_samp_size == 0)
+    plan_person_ids = (
+        set(updated_plans["person_id"])
+        if "person_id" in updated_plans.columns
+        else set()
+    )
     if not is_full_replan and "person_id" in updated_plans.columns:
-        replanned_person_ids = set(updated_plans["person_id"])
+        replanned_person_ids = plan_person_ids
     else:
-        replanned_person_ids = set(updated_per.index)
-        if "person_id" in updated_plans.columns:
-            replanned_person_ids = replanned_person_ids | set(
-                updated_plans["person_id"]
-            )
+        replanned_person_ids = set(updated_per.index) | plan_person_ids
 
     combined_plans = _combine_historical_and_new_plans(
         original_plans, updated_plans, replanned_person_ids

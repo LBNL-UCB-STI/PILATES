@@ -1252,19 +1252,28 @@ class ActivitysimRunner(GenericRunner):
         iteration = int(self.state.current_inner_iter or 0)
         year = int(self.state.current_year or 0)
         replan_samp = int(settings.activitysim.replan_hh_samp_size or 0)
-        if iteration > 0 and replan_samp > 0:
+        if replan_samp > 0:
             base_seed = int(get_setting(settings, "activitysim.random_seed", 0) or 0)
-            replan_seed = derive_activitysim_replan_seed(
-                base_seed=base_seed,
-                year=year,
-                iteration=iteration,
-            )
-            sync_activitysim_replan_settings(
-                launch_context.mutable_configs_dir,
-                main_configs_dir=configured_activitysim_main_configs_dir(settings),
-                households_sample_size=replan_samp,
-                rng_base_seed=replan_seed,
-            )
+            if iteration > 0:
+                sync_activitysim_replan_settings(
+                    launch_context.mutable_configs_dir,
+                    main_configs_dir=configured_activitysim_main_configs_dir(settings),
+                    households_sample_size=replan_samp,
+                    rng_base_seed=derive_activitysim_replan_seed(
+                        base_seed=base_seed,
+                        year=year,
+                        iteration=iteration,
+                    ),
+                )
+            else:
+                sync_activitysim_replan_settings(
+                    launch_context.mutable_configs_dir,
+                    main_configs_dir=configured_activitysim_main_configs_dir(settings),
+                    households_sample_size=int(
+                        settings.activitysim.household_sample_size or 0
+                    ),
+                    rng_base_seed=base_seed,
+                )
 
         asim_cmd = self.get_base_asim_cmd(settings, iteration=iteration)
         container_environment = _asim_container_environment()
