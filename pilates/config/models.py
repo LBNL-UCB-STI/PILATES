@@ -431,6 +431,82 @@ class UrbanSimAdmissionConfig(BaseModel):
     )
 
 
+class UrbanSimVacancyPolicyConfig(BaseModel):
+    """Coupler housing-stock hygiene and target-vacancy clamping policy."""
+
+    enabled: bool = Field(
+        True,
+        description="Enable residential unit clamping across UrbanSim coupler handoffs.",
+    )
+    target_vacancy_rate: float = Field(
+        0.07,
+        ge=0.0,
+        lt=0.5,
+        description=(
+            "Desired effective structural vacancy rate inside UrbanSim (e.g., 0.07)."
+        ),
+    )
+    container_vacancy_multiplier: float = Field(
+        1.15,
+        gt=0.0,
+        le=2.0,
+        description=(
+            "Startup vacancy multiplier inside the UrbanSim container "
+            "(1.15 in jdcaicedo/urbansim_demos:v0.1.1 datasources.py). "
+            "Set to 1.0 if using a container without startup vacancy inflation."
+        ),
+    )
+    max_tolerated_vacancy_rate: Optional[float] = Field(
+        None,
+        ge=0.0,
+        lt=0.95,
+        description=(
+            "Optional deadband ceiling before clamping triggers. When None, clamps "
+            "smoothly whenever vacancy exceeds effective_input_vacancy_rate (+ 1e-4)."
+        ),
+    )
+    drop_unplaced_units: bool = Field(
+        True,
+        description=(
+            "Drop unplaced units (block_id == '-1' or lcm_county_id == '-1') at "
+            "step boundaries even when overall vacancy is below the cap."
+        ),
+    )
+    preserve_year_built_through: Optional[int] = Field(
+        None,
+        description=(
+            "Preferentially preserve units with year_built <= this year (defaults "
+            "to settings.run.start_year when None) before touching base-year stock."
+        ),
+    )
+    random_seed: int = Field(
+        42,
+        description="Deterministic base seed for block-proportional excess pruning.",
+    )
+
+    @property
+    def effective_input_vacancy_rate(self) -> float:
+        return self.target_vacancy_rate / self.container_vacancy_multiplier
+
+    @model_validator(mode="after")
+    def _validate_thresholds(self) -> "UrbanSimVacancyPolicyConfig":
+        if self.effective_input_vacancy_rate >= 0.95:
+            raise ValueError(
+                f"effective_input_vacancy_rate ({self.effective_input_vacancy_rate:.4f}) "
+                "must be < 0.95"
+            )
+        if (
+            self.max_tolerated_vacancy_rate is not None
+            and self.max_tolerated_vacancy_rate < self.effective_input_vacancy_rate
+        ):
+            raise ValueError(
+                f"max_tolerated_vacancy_rate ({self.max_tolerated_vacancy_rate:.4f}) "
+                f"must be >= effective_input_vacancy_rate "
+                f"({self.effective_input_vacancy_rate:.4f})"
+            )
+        return self
+
+
 class UrbanSimConfig(BaseModel):
     """UrbanSim land use model configuration."""
 
@@ -453,6 +529,10 @@ class UrbanSimConfig(BaseModel):
     admission: Optional[UrbanSimAdmissionConfig] = Field(
         None,
         description="Optional inbound-admission policy; omitted means disabled.",
+    )
+    vacancy_policy: UrbanSimVacancyPolicyConfig = Field(
+        default_factory=UrbanSimVacancyPolicyConfig,
+        description="Coupler residential vacancy clamping and housing-stock policy.",
     )
 
 

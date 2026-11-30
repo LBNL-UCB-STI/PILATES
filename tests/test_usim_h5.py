@@ -8,6 +8,8 @@ import pytest
 from pilates.utils.usim_h5 import (
     create_usim_population_source_snapshot,
     ensure_usim_population_year_table_aliases,
+    get_usim_datastore_fname,
+    resolve_urbansim_region_id,
     resolve_usim_population_table_paths,
 )
 
@@ -297,3 +299,59 @@ def test_create_snapshot_fails_when_table_missing_from_both_scopes(
             source_h5=source, destination_h5=destination, year=2019
         )
     assert not destination.exists()
+
+
+def test_resolve_urbansim_region_id_prefers_mapping_and_falls_back_to_region_id() -> (
+    None
+):
+    from types import SimpleNamespace
+
+    mapped = SimpleNamespace(
+        run=SimpleNamespace(region="sfbay"),
+        urbansim=SimpleNamespace(
+            region_id="fallback_id",
+            region_mappings={"region_to_region_id": {"sfbay": "06197001"}},
+        ),
+    )
+    assert resolve_urbansim_region_id(mapped) == "06197001"
+
+    fallback = SimpleNamespace(
+        run=SimpleNamespace(region="custom"),
+        urbansim=SimpleNamespace(region_id="99999", region_mappings={}),
+    )
+    assert resolve_urbansim_region_id(fallback) == "99999"
+
+    missing = SimpleNamespace(
+        run=SimpleNamespace(region="unknown"),
+        urbansim=SimpleNamespace(region_id=None, region_mappings={}),
+    )
+    with pytest.raises(ValueError, match="Could not resolve UrbanSim region_id"):
+        resolve_urbansim_region_id(missing)
+
+
+def test_get_usim_datastore_fname_validates_io_and_year() -> None:
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(
+        run=SimpleNamespace(region="sfbay"),
+        urbansim=SimpleNamespace(
+            region_id=None,
+            region_mappings={"region_to_region_id": {"sfbay": "06197001"}},
+            input_file_template="custom_mpo_{region_id}_model_data.h5",
+            output_file_template="model_data_{year}.h5",
+        ),
+    )
+    assert (
+        get_usim_datastore_fname(settings, io="input")
+        == "custom_mpo_06197001_model_data.h5"
+    )
+    assert (
+        get_usim_datastore_fname(settings, io="output", year=2041)
+        == "model_data_2041.h5"
+    )
+
+    with pytest.raises(ValueError, match="Invalid io parameter"):
+        get_usim_datastore_fname(settings, io="bogus")
+
+    with pytest.raises(ValueError, match="year is required"):
+        get_usim_datastore_fname(settings, io="output", year=None)

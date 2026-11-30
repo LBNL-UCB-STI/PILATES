@@ -381,16 +381,12 @@ def _load_asim_outputs(
     return asim_output_dict
 
 
-def get_usim_datastore_fname(settings, io, year=None):
-    if io == "output":
-        datastore_name = settings.urbansim.output_file_template.format(year=year)
-    elif io == "input":
-        region = settings.run.region
-        region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
-        usim_base_fname = settings.urbansim.input_file_template
-        datastore_name = usim_base_fname.format(region_id=region_id)
-
-    return datastore_name
+from pilates.urbansim.vacancy import (
+    clamp_residential_units_table,
+    log_vacancy_sanitization_report,
+    resolve_urbansim_vacancy_policy,
+)
+from pilates.utils.usim_h5 import get_usim_datastore_fname
 
 
 def _normalized_h5_keys(store: pd.HDFStore) -> Dict[str, str]:
@@ -913,6 +909,24 @@ def create_usim_input_data(
 
         # Keep track of which tables have already been added (i.e. updated)
         updated_tables = []
+        resolved_households_df: Optional[pd.DataFrame] = None
+        pending_residential_units_df: Optional[pd.DataFrame] = None
+
+        def _stage_merged_table(
+            table_name: str, frame: pd.DataFrame, *, slash_prefix: bool = False
+        ) -> None:
+            nonlocal resolved_households_df, pending_residential_units_df
+            if table_name == "households":
+                resolved_households_df = frame
+                new_input_store["/" + table_name if slash_prefix else table_name] = (
+                    frame
+                )
+            elif table_name == "residential_units":
+                pending_residential_units_df = frame
+            else:
+                new_input_store["/" + table_name if slash_prefix else table_name] = (
+                    frame
+                )
 
         # 1. copy ASIM OUTPUTS into new input data store
         logger.info(
@@ -921,7 +935,9 @@ def create_usim_input_data(
         )
         for table_name in tables_updated_by_asim:
             logger.info("   Moving {0}".format(table_name))
-            new_input_store["/" + table_name] = asim_output_dict[table_name]
+            _stage_merged_table(
+                table_name, asim_output_dict[table_name], slash_prefix=True
+            )
             updated_tables.append(table_name)
 
         # 2. copy USIM OUTPUTS into new input data store if not present already
@@ -937,7 +953,7 @@ def create_usim_input_data(
             table_name = h5_key.split("/")[-1]
             if table_name not in updated_tables:
                 if os.path.join("/", table_prefix_year, table_name) == h5_key:
-                    new_input_store[table_name] = usim_output_store[h5_key]
+                    _stage_merged_table(table_name, usim_output_store[h5_key])
                     updated_tables.append(table_name)
                     logger.info(
                         (
@@ -961,7 +977,7 @@ def create_usim_input_data(
             og_input_store, forecast_year
         ).items():
             if table_name not in updated_tables:
-                new_input_store[table_name] = og_input_store[h5_key]
+                _stage_merged_table(table_name, og_input_store[h5_key])
                 updated_tables.append(table_name)
                 logger.info(
                     (
@@ -981,7 +997,7 @@ def create_usim_input_data(
                     pre_usim_archive_store, forecast_year
                 ).items():
                     if table_name not in updated_tables:
-                        new_input_store[table_name] = pre_usim_archive_store[h5_key]
+                        _stage_merged_table(table_name, pre_usim_archive_store[h5_key])
                         updated_tables.append(table_name)
 
         if (
@@ -997,8 +1013,29 @@ def create_usim_input_data(
                     base_store, forecast_year
                 ).items():
                     if table_name not in updated_tables:
-                        new_input_store[table_name] = base_store[h5_key]
+                        _stage_merged_table(table_name, base_store[h5_key])
                         updated_tables.append(table_name)
+
+        if pending_residential_units_df is not None:
+            if resolved_households_df is not None:
+                policy, cutoff = resolve_urbansim_vacancy_policy(settings)
+                clamped_units, report = clamp_residential_units_table(
+                    pending_residential_units_df,
+                    resolved_households_df,
+                    policy=policy,
+                    preserve_year_cutoff=cutoff,
+                    context_year=int(forecast_year)
+                    if forecast_year is not None
+                    else None,
+                )
+                log_vacancy_sanitization_report(
+                    report,
+                    stage_label=f"activitysim_postprocess:y{forecast_year}",
+                    policy=policy,
+                )
+                new_input_store["residential_units"] = clamped_units
+            else:
+                new_input_store["residential_units"] = pending_residential_units_df
     finally:
         og_input_store.close()
         new_input_store.close()

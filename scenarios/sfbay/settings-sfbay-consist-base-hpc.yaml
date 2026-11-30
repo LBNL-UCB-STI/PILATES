@@ -241,6 +241,14 @@ urbansim:
       sfbay: "06197001"
       austin: "48197301"
       seattle: "53199100"
+  vacancy_policy:
+    enabled: true
+    target_vacancy_rate: 0.07
+    container_vacancy_multiplier: 1.15
+    max_tolerated_vacancy_rate: null
+    drop_unplaced_units: true
+    preserve_year_built_through: null
+    random_seed: 42
 
 # =============================================================================
 # ATLAS CONFIGURATION

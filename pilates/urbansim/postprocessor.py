@@ -5,10 +5,15 @@ from typing import Optional, Dict, TYPE_CHECKING
 
 import pandas as pd
 
-from pilates.config import PilatesConfig
-from pilates.utils.io import read_datastore
 from pilates.generic.postprocessor import GenericPostprocessor
 from pilates.urbansim.outputs import UrbanSimPostprocessOutputs, UrbanSimRunOutputs
+from pilates.urbansim.vacancy import (
+    clamp_residential_units_table,
+    log_vacancy_sanitization_report,
+    resolve_urbansim_vacancy_policy,
+)
+from pilates.utils.io import read_datastore
+from pilates.utils.usim_h5 import get_usim_datastore_fname
 from pilates.workspace import Workspace
 from pilates.workflows.artifact_keys import (
     USIM_INPUT_ARCHIVE_PREFIX,
@@ -21,30 +26,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def get_usim_datastore_fname(settings: PilatesConfig, io, year=None):
-    """Construct the UrbanSim datastore filename based on settings.
-
-    Args:
-        settings (dict): The simulation settings.
-        io (str): The direction of I/O, either 'input' or 'output'.
-        year (int, optional): The simulation year. Required if io is 'output'.
-
-    Returns:
-        str: The formatted UrbanSim datastore filename.
-    """
-    if io == "output":
-        datastore_name = settings.urbansim.output_file_template.format(year=year)
-    elif io == "input":
-        region = settings.run.region
-        region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
-        usim_base_fname = settings.urbansim.input_file_template
-        datastore_name = usim_base_fname.format(region_id=region_id)
-    else:
-        raise ValueError(
-            f"Invalid io parameter: {io}. Must be either 'input' or 'output'"
-        )
-
-    return datastore_name
+def _resolve_output_prefix(store: pd.HDFStore, forecast_year: int) -> str:
+    year_str = str(forecast_year)
+    if f"/{year_str}/households" in store or any(
+        key.startswith(f"/{year_str}/") for key in store.keys()
+    ):
+        return year_str
+    return ""
 
 
 def create_next_iter_usim_data(
@@ -55,7 +43,6 @@ def create_next_iter_usim_data(
     output_store_path: Optional[str] = None,
 ):
     """Merge UrbanSim outputs with previous inputs to create the input for the next iteration."""
-    # Define paths
     input_datastore_name = get_usim_datastore_fname(settings, io="input")
     input_store_path = os.path.join(mutable_data_dir, input_datastore_name)
     archive_fname = f"input_data_for_{forecast_year}_outputs.h5"
@@ -64,64 +51,123 @@ def create_next_iter_usim_data(
     )
 
     if not os.path.exists(input_store_path):
-        logger.error(
+        raise FileNotFoundError(
             f"Input store path {input_store_path} does not exist. Cannot create next iteration data."
         )
-        return
 
-    # Load the UrbanSim output H5 from the current run.
-    output_store, table_prefix_year = read_datastore(
-        settings, forecast_year, mutable_data_dir=mutable_data_dir
-    )
-    resolved_output_store_path = output_store._path
-    output_store.close()
+    table_prefix_year: Optional[str] = None
     if output_store_path is None:
-        output_store_path = resolved_output_store_path
+        opened_store, table_prefix_year = read_datastore(
+            settings, forecast_year, mutable_data_dir=mutable_data_dir
+        )
+        try:
+            output_store_path = opened_store.filename
+        finally:
+            opened_store.close()
 
-    # Archive the original input file.
-    logger.info(f"Archiving previous iteration's inputs to {archive_fname}")
-    os.rename(input_store_path, archived_input_store_path)
+    if not os.path.exists(output_store_path):
+        raise FileNotFoundError(
+            f"UrbanSim output store path {output_store_path} does not exist. Cannot create next iteration data."
+        )
 
-    # Merge and create new input file table by table.
     logger.info("Merging results back into new UrbanSim input store!")
+    policy, cutoff = resolve_urbansim_vacancy_policy(settings)
 
-    # Create an empty HDF5 file for the merged output.
-    with pd.HDFStore(str(input_store_path), "w"):
-        pass
-
-    output_store = pd.HDFStore(str(output_store_path), "r")
-    with pd.HDFStore(
-        str(archived_input_store_path), "r"
-    ) as archived_store, pd.HDFStore(str(input_store_path), "w") as new_store:
-        processed_tables = set()
-
-        # Copy tables from the current run's output
-        for h5_key in output_store.keys():
-            table_name = h5_key.split("/")[-1]
-            if os.path.join("/", table_prefix_year, table_name) == h5_key:
-                # Copy data and record output table
-                new_store[table_name] = output_store[h5_key]
-                processed_tables.add(table_name)
-
-        # Copy missing tables from the archived (original) input store
-        for h5_key in archived_store.keys():
-            table_name = h5_key.split("/")[-1]
-            if table_name not in processed_tables:
-                logger.info(
-                    f"Copying '{table_name}' from archived input to new input store!"
-                )
-                # Copy data and record output table
-                new_store[table_name] = archived_store[h5_key]
-
-        if set(new_store.keys()) != set(archived_store.keys()):
-            logger.warning(
-                "Mismatch in tables between archived input and new input store after merging."
+    same_source_as_base = os.path.abspath(output_store_path) == os.path.abspath(
+        input_store_path
+    )
+    tmp_merged_path = os.path.join(
+        mutable_data_dir,
+        f".{input_datastore_name}.merge.{os.getpid()}.h5",
+    )
+    try:
+        with pd.HDFStore(str(input_store_path), "r") as base_store, pd.HDFStore(
+            str(tmp_merged_path), "w"
+        ) as new_store:
+            output_ctx = (
+                None
+                if same_source_as_base
+                else pd.HDFStore(str(output_store_path), "r")
             )
-            logger.info(
-                f"New tables: {set(new_store.keys())}. Archived tables: {set(archived_store.keys())}."
-            )
+            output_store = base_store if output_ctx is None else output_ctx
+            try:
+                if table_prefix_year is None:
+                    table_prefix_year = _resolve_output_prefix(
+                        output_store, forecast_year
+                    )
 
-    output_store.close()
+                processed_tables = set()
+                resolved_households: Optional[pd.DataFrame] = None
+                pending_units: Optional[pd.DataFrame] = None
+
+                # Copy tables from the current run's output
+                for h5_key in output_store.keys():
+                    table_name = h5_key.split("/")[-1]
+                    if os.path.join("/", table_prefix_year, table_name) == h5_key:
+                        df = output_store[h5_key]
+                        if table_name == "households":
+                            resolved_households = df
+                            new_store[table_name] = df
+                        elif table_name == "residential_units":
+                            pending_units = df
+                        else:
+                            new_store[table_name] = df
+                        processed_tables.add(table_name)
+
+                # Copy missing tables from the previous iteration's input store
+                for h5_key in base_store.keys():
+                    table_name = h5_key.split("/")[-1]
+                    if table_name not in processed_tables:
+                        logger.info(
+                            f"Copying '{table_name}' from archived input to new input store!"
+                        )
+                        df = base_store[h5_key]
+                        if table_name == "households":
+                            resolved_households = df
+                            new_store[table_name] = df
+                        elif table_name == "residential_units":
+                            pending_units = df
+                        else:
+                            new_store[table_name] = df
+                        processed_tables.add(table_name)
+
+                if pending_units is not None:
+                    if resolved_households is not None:
+                        clamped_units, report = clamp_residential_units_table(
+                            pending_units,
+                            resolved_households,
+                            policy=policy,
+                            preserve_year_cutoff=cutoff,
+                            context_year=int(forecast_year)
+                            if forecast_year is not None
+                            else None,
+                        )
+                        log_vacancy_sanitization_report(
+                            report,
+                            stage_label=f"urbansim_postprocess:y{forecast_year}",
+                            policy=policy,
+                        )
+                        new_store["residential_units"] = clamped_units
+                    else:
+                        new_store["residential_units"] = pending_units
+
+                if set(new_store.keys()) != set(base_store.keys()):
+                    logger.warning(
+                        "Mismatch in tables between archived input and new input store after merging."
+                    )
+                    logger.info(
+                        f"New tables: {set(new_store.keys())}. Archived tables: {set(base_store.keys())}."
+                    )
+            finally:
+                if output_ctx is not None:
+                    output_ctx.close()
+
+        logger.info(f"Archiving previous iteration's inputs to {archive_fname}")
+        os.replace(input_store_path, archived_input_store_path)
+        os.replace(tmp_merged_path, input_store_path)
+    finally:
+        if os.path.exists(tmp_merged_path):
+            os.remove(tmp_merged_path)
 
     logger.info(f"Prepared merged input H5 for next iteration: {input_store_path}")
 

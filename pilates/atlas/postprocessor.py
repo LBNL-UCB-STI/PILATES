@@ -528,30 +528,7 @@ def validate_atlas_household_vehicle_contract(
 atlas_add_vehicleTypeId = atlas_add_vehileTypeId
 
 
-def get_usim_datastore_fname(settings: PilatesConfig, io, year=None):
-    """Construct the UrbanSim datastore filename based on settings.
-
-    Args:
-        settings (dict): The simulation settings.
-        io (str): The direction of I/O, either 'input' or 'output'.
-        year (int, optional): The simulation year. Required if io is 'output'.
-
-    Returns:
-        str: The formatted UrbanSim datastore filename.
-    """
-    if io == "output":
-        datastore_name = settings.urbansim.output_file_template.format(year=year)
-    elif io == "input":
-        region = settings.run.region
-        region_id = settings.urbansim.region_mappings["region_to_region_id"][region]
-        usim_base_fname = settings.urbansim.input_file_template
-        datastore_name = usim_base_fname.format(region_id=region_id)
-    else:
-        raise ValueError(
-            f"Invalid io parameter: {io}. Must be either 'input' or 'output'"
-        )
-
-    return datastore_name
+from pilates.utils.usim_h5 import get_usim_datastore_fname
 
 
 def resolve_atlas_usim_datastore_path(
