@@ -59,6 +59,10 @@ def test_assert_table_contract_missing_column_raises(tmp_path: Path) -> None:
     p = _write_parquet(tmp_path / "jobs.parquet", {"job_id": [1, 2]})
     with pytest.raises(ValueError, match="missing required column"):
         assert_table_contract(p, required_columns=("job_id", "zone_id"))
+    with pytest.raises(ValueError, match="missing required column"):
+        assert_table_contract(p, non_null_columns=("zone_id",))
+    with pytest.raises(ValueError, match="missing required column"):
+        assert_table_contract(p, unique_key=("zone_id",))
 
 
 def test_assert_table_contract_min_rows_raises(tmp_path: Path) -> None:

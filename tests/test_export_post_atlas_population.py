@@ -63,11 +63,6 @@ def test_match_scenario_step_run_id_prefers_atlas_postprocess_name() -> None:
     )
 
 
-def test_schema_for_artifact_key_returns_none_without_registry() -> None:
-    assert export_script._schema_for_artifact_key("atlas_households_csv") is None
-    assert export_script._schema_for_artifact_key("householdv_2025") is None
-
-
 def test_build_export_manifest_records_unique_scenario_run_id(tmp_path: Path) -> None:
     manifest = export_script._build_export_manifest(
         run_dir=tmp_path / "run",

@@ -67,16 +67,20 @@ dtypes = {
 
 
 def _read_table_from_path(
-    path: Path, *, csv_dtype: dict[str, str] | None = None
+    path: Path | str, *, dtype: dict[str, str] | None = None
 ) -> pd.DataFrame:
     if str(path).endswith(".parquet"):
         df = pd.read_parquet(path)
-        if csv_dtype:
-            for col, target_dtype in csv_dtype.items():
-                if col in df.columns:
+        if dtype:
+            for col, target_dtype in dtype.items():
+                if col not in df.columns:
+                    continue
+                if target_dtype == "str":
+                    df[col] = df[col].where(df[col].isna(), df[col].astype(str))
+                else:
                     df[col] = df[col].astype(target_dtype)
         return df
-    return pd.read_csv(path, dtype=csv_dtype)
+    return pd.read_csv(path, dtype=dtype)
 
 
 def copy_outputs_to_mep(
@@ -118,10 +122,8 @@ def copy_outputs_to_mep(
         mep_file_name: str,
         explicit_path: Path | None = None,
     ):
-        asim_file_path = (
-            str(explicit_path)
-            if explicit_path is not None
-            else os.path.join(asim_output_data_dir, asim_file_name)
+        asim_file_path = str(
+            explicit_path or os.path.join(asim_output_data_dir, asim_file_name)
         )
         mep_file_path = os.path.join(mep_output_data_dir, mep_file_name)
         logger.info(
@@ -199,10 +201,8 @@ def copy_outputs_to_mep(
         copy_with_compression_asim_file_to_mep("final_land_use.csv", "land_use.csv.gz")
 
     def copy_beam_files_to_mep(workspace: Workspace):
-        resolved_network = (
-            str(network_path)
-            if network_path is not None
-            else os.path.join(beam_iter_output_dir, "network.csv.gz")
+        resolved_network = str(
+            network_path or os.path.join(beam_iter_output_dir, "network.csv.gz")
         )
         try:
             shutil.copy(
@@ -224,12 +224,9 @@ def copy_outputs_to_mep(
                     os.path.join(beam_iter_output_dir, "output_network.xml.gz")
                 )
             )
-        resolved_linkstats_path = (
-            str(linkstats_path)
-            if linkstats_path is not None
-            else os.path.join(
-                beam_iter_output_dir, "ITERS", "it.0", "0.linkstats.csv.gz"
-            )
+        resolved_linkstats_path = str(
+            linkstats_path
+            or os.path.join(beam_iter_output_dir, "ITERS", "it.0", "0.linkstats.csv.gz")
         )
         try:
             shutil.copy(
@@ -348,10 +345,10 @@ def _load_events_file(
     replanning_iteration_number,
     beam_iteration=0,
     *,
-    events_path: Path | None = None,
+    events_path: Path | str | None = None,
 ):
     if events_path is not None:
-        events = _read_table_from_path(events_path, csv_dtype=dtypes)
+        events = _read_table_from_path(events_path, dtype=dtypes)
     else:
         beam_output_dir = settings.beam.local_output_folder
         region = settings.run.region
@@ -1121,34 +1118,18 @@ def _read_asim_plans(
     year,
     iteration,
     *,
-    households_path: Path | None = None,
-    persons_path: Path | None = None,
-    tours_path: Path | None = None,
-    trips_path: Path | None = None,
+    households_path: Path | str | None = None,
+    persons_path: Path | str | None = None,
+    tours_path: Path | str | None = None,
+    trips_path: Path | str | None = None,
 ):
     asim_output_data_dir = settings.activitysim.local_output_folder
     iteration_output_dir = "year-{0}-iteration-{1}".format(year, iteration)
     path = os.path.join(asim_output_data_dir, iteration_output_dir)
-    hh_src = (
-        households_path
-        if households_path is not None
-        else Path(os.path.join(path, "households.csv.gz"))
-    )
-    per_src = (
-        persons_path
-        if persons_path is not None
-        else Path(os.path.join(path, "persons.csv.gz"))
-    )
-    tour_src = (
-        tours_path
-        if tours_path is not None
-        else Path(os.path.join(path, "final_tours.csv.gz"))
-    )
-    trip_src = (
-        trips_path
-        if trips_path is not None
-        else Path(os.path.join(path, "final_trips.csv.gz"))
-    )
+    hh_src = households_path or os.path.join(path, "households.csv.gz")
+    per_src = persons_path or os.path.join(path, "persons.csv.gz")
+    tour_src = tours_path or os.path.join(path, "final_tours.csv.gz")
+    trip_src = trips_path or os.path.join(path, "final_trips.csv.gz")
     households = (
         _read_table_from_path(hh_src)
         .sort_values(by=["household_id"])

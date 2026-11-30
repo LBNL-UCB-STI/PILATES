@@ -783,10 +783,6 @@ def _single_numeric_value(series: Optional[pd.Series]) -> Optional[int]:
     return None
 
 
-def _resolve_linkstats_schema_model() -> Optional[type]:
-    return None
-
-
 def _create_linkstats_grouped_view(
     *,
     tracker: Any,
@@ -821,13 +817,7 @@ def _create_linkstats_grouped_view(
         iteration=iteration,
     )
 
-    selector: Dict[str, Any] = {}
-    if schema_id:
-        selector["schema_id"] = schema_id
-    else:
-        schema_model = _resolve_linkstats_schema_model()
-        if schema_model is not None:
-            selector["schema"] = schema_model
+    selector: Dict[str, Any] = {"schema_id": schema_id} if schema_id else {}
 
     tracker.create_grouped_view(
         view_name=grouped_view_name,

@@ -620,7 +620,7 @@ def _activitysim_postprocess_resolver(
         )
     else:
         required_roles = base_required
-        optional_roles = _ACTIVITYSIM_POSTPROCESS_OPTIONAL_ROLES
+        optional_roles = ()
     resolved = _native_activitysim_step_inputs(
         step_name="activitysim_postprocess",
         required_roles=required_roles,
