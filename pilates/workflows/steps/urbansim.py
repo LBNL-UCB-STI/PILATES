@@ -448,7 +448,7 @@ URBANSIM_RUN = StepDefinition(
     input_contract=_URBANSIM_RUN_INPUT_CONTRACT,
     output_paths=_urbansim_run_native_output_paths,
     execution_options=_urbansim_run_execution_options,
-    cache_options=_metadata_cache_options(cache_hydration="outputs-requested"),
+    cache_options=_metadata_cache_options(),
     optional_output_keys=(USIM_FORECAST_OUTPUT,),
 )
 

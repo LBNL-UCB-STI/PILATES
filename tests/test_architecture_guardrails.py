@@ -137,9 +137,7 @@ def test_native_step_entry_points_are_settings_and_resolved_input_driven() -> No
     runtime_path = REPO_ROOT / "pilates/runtime/scenario_runtime.py"
     execution_path = REPO_ROOT / "pilates/workflows/step_execution.py"
 
-    arg_names = _function_arg_names(
-        runtime_path, "filter_schema_steps_for_enabled_models"
-    )
+    arg_names = _function_arg_names(runtime_path, "build_scenario_runtime_contract")
     assert "settings" in arg_names
     assert "profile" not in arg_names
     assert "surface" not in arg_names

@@ -88,11 +88,27 @@ def _postprocessing_output_paths(
     schema_outputs=POSTPROCESSING_SCHEMA_OUTPUTS,
     outputs=_native_contract_output_paths(_postprocessing_output_paths),
 )
+def _as_optional_path(value: Path | str | None) -> Path | None:
+    return Path(value) if value is not None else None
+
+
 @require_runtime_kwargs("settings", "state", "workspace")
 def _postprocessing_callable(
-    *, settings: PilatesConfig, state: Any, workspace: Workspace, **kwargs: Any
+    *,
+    settings: PilatesConfig,
+    state: Any,
+    workspace: Workspace,
+    events_parquet: Path | str | None = None,
+    network: Path | str | None = None,
+    linkstats: Path | str | None = None,
+    households: Path | str | None = None,
+    persons: Path | str | None = None,
+    plans: Path | str | None = None,
+    tours: Path | str | None = None,
+    trips: Path | str | None = None,
+    usim_datastore: Path | str | None = None,
+    **_: Any,
 ) -> None:
-    del kwargs
     if get_setting(settings, "postprocessing") is not None:
         from pilates.postprocessing.postprocessor import (
             copy_outputs_to_mep,
@@ -111,13 +127,39 @@ def _postprocessing_callable(
         if mep_target is not None:
             mep_target.mkdir(parents=True, exist_ok=True)
 
+        events_path = _as_optional_path(events_parquet)
+        network_path = _as_optional_path(network)
+        linkstats_path = _as_optional_path(linkstats)
+        households_path = _as_optional_path(households)
+        persons_path = _as_optional_path(persons)
+        plans_path = _as_optional_path(plans)
+        tours_path = _as_optional_path(tours)
+        trips_path = _as_optional_path(trips)
+        usim_datastore_path = _as_optional_path(usim_datastore)
+
         process_event_file(
             settings,
             year,
             iter_idx,
             output_path=inexus_target,
+            events_path=events_path,
+            households_path=households_path,
+            persons_path=persons_path,
+            tours_path=tours_path,
+            trips_path=trips_path,
         )
-        copy_outputs_to_mep(settings, year, iter_idx, workspace)
+        copy_outputs_to_mep(
+            settings,
+            year,
+            iter_idx,
+            workspace,
+            network_path=network_path,
+            linkstats_path=linkstats_path,
+            households_path=households_path,
+            persons_path=persons_path,
+            plans_path=plans_path,
+            usim_datastore_path=usim_datastore_path,
+        )
 
 
 def _resolve_postprocessing_inputs(

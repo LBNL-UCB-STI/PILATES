@@ -84,23 +84,8 @@ def log_input(
     **meta: Any,
 ) -> Optional[ArtifactLike]:
     meta.pop("enabled", None)
-    if key and "schema" not in meta:
-        schema = _schema_for_key(key)
-        if schema is not None:
-            meta = {**meta, "schema": schema}
-    meta = _with_declared_schema_meta(meta)
     path = _normalize_path(path)
-    try:
-        return consist.log_input(path, key=key, **meta)
-    except Exception as exc:
-        return _retry_without_schema_meta(
-            log_fn=consist.log_input,
-            path=path,
-            key=key,
-            meta=meta,
-            exc=exc,
-            direction="input",
-        )
+    return consist.log_input(path, key=key, **meta)
 
 
 def artifact_fingerprint(value: Any) -> Optional[str]:
@@ -124,23 +109,8 @@ def log_output(
     **meta: Any,
 ) -> Optional[ArtifactLike]:
     meta.pop("enabled", None)
-    if key and "schema" not in meta:
-        schema = _schema_for_key(key)
-        if schema is not None:
-            meta = {**meta, "schema": schema}
-    meta = _with_declared_schema_meta(meta)
     path = _normalize_path(path)
-    try:
-        return consist.log_output(path, key=key, **meta)
-    except Exception as exc:
-        return _retry_without_schema_meta(
-            log_fn=consist.log_output,
-            path=path,
-            key=key,
-            meta=meta,
-            exc=exc,
-            direction="output",
-        )
+    return consist.log_output(path, key=key, **meta)
 
 
 def log_h5_container(
@@ -156,11 +126,6 @@ def log_h5_container(
     Falls back to log_input/log_output if no active Tracker is set.
     """
     meta.pop("enabled", None)
-    if key and "schema" not in meta:
-        schema = _schema_for_key(key)
-        if schema is not None:
-            meta = {**meta, "schema": schema}
-    meta = _with_declared_schema_meta(meta)
     tracker = current_tracker()
     if tracker is None:
         if direction == "output":
@@ -185,11 +150,6 @@ def log_h5_table(
     if no active Tracker is set.
     """
     meta.pop("enabled", None)
-    if key and "schema" not in meta:
-        schema = _schema_for_key(key)
-        if schema is not None:
-            meta = {**meta, "schema": schema}
-    meta = _with_declared_schema_meta(meta)
     tracker = current_tracker()
     if tracker is None:
         if direction == "output":
@@ -207,91 +167,6 @@ def log_artifacts(
     meta.pop("enabled", None)
     normalized = {key: _normalize_path(value) for key, value in mapping.items()}
     return consist.log_artifacts(outputs=normalized, **meta)
-
-
-def _schema_for_key(key: str) -> Optional[Any]:
-    try:
-        from pilates.database.schema.registry import get_schema_for_key
-    except Exception:
-        return None
-    return get_schema_for_key(key)
-
-
-_schema_warning_signatures: set[tuple[Any, ...]] = set()
-
-
-def _schema_warn_only_enabled() -> bool:
-    value = os.getenv("PILATES_SCHEMA_WARN_ONLY")
-    if value is None:
-        return True
-    return value.strip().lower() not in {"0", "false", "no", "off"}
-
-
-def _warn_once(signature: tuple[Any, ...], msg: str, *args: Any) -> None:
-    if signature in _schema_warning_signatures:
-        return
-    _schema_warning_signatures.add(signature)
-    logger.warning(msg, *args)
-
-
-def _retry_without_schema_meta(
-    *,
-    log_fn: Callable[..., Optional[ArtifactLike]],
-    path: Any,
-    key: Optional[str],
-    meta: Mapping[str, Any],
-    exc: Exception,
-    direction: str,
-) -> Optional[ArtifactLike]:
-    if "schema" not in meta or not _schema_warn_only_enabled():
-        raise exc
-    schema = meta.get("schema")
-    try:
-        schema_name = str(schema.__name__)
-    except AttributeError:
-        schema_name = str(schema)
-    reduced_meta = {
-        k: v
-        for k, v in meta.items()
-        if k not in {"schema", "declared_schema_class", "declared_schema_table"}
-    }
-    signature = ("schema_log_retry", direction, key, schema_name, type(exc).__name__)
-    _warn_once(
-        signature,
-        (
-            "[SCHEMA WARNING] %s logging failed for key=%r using schema=%s; "
-            "retrying without schema metadata. Error: %s"
-        ),
-        direction,
-        key,
-        schema_name,
-        exc,
-    )
-    try:
-        return log_fn(path, key=key, enabled=True, **reduced_meta)
-    except RuntimeError:
-        raise
-
-
-def _with_declared_schema_meta(meta: Mapping[str, Any]) -> Dict[str, Any]:
-    schema = meta.get("schema")
-    if schema is None:
-        return dict(meta)
-    try:
-        schema_name = str(schema.__name__)
-    except AttributeError:
-        schema_name = str(schema)
-    try:
-        raw_table_name = schema.__tablename__
-    except AttributeError:
-        raw_table_name = None
-    updated = dict(meta)
-    updated.setdefault("declared_schema_class", schema_name)
-    updated.setdefault(
-        "declared_schema_table",
-        str(raw_table_name) if raw_table_name is not None else None,
-    )
-    return updated
 
 
 def log_meta(**meta: Any) -> None:

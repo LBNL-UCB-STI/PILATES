@@ -32,8 +32,8 @@ from pilates.beam.postprocessor import (
     beam_postprocess_zarr_skims_output_path,
 )
 from pilates.beam.runner import BeamRunner
+from types import SimpleNamespace
 from pilates.config import PilatesConfig
-from pilates.runtime.context import WorkflowRuntimeContext
 from pilates.workflows.artifact_keys import (
     BEAM_HOUSEHOLDS_IN,
     BEAM_PERSONS_IN,
@@ -254,7 +254,7 @@ matsim.modules.network.inputNetworkFile = ""
         full_settings=cfg,
     )
     state.forecast_year = 2020
-    context = WorkflowRuntimeContext.from_parts(settings=cfg, state=state, workspace=ws)
+    context = SimpleNamespace(settings=cfg, state=state, workspace=ws)
 
     local_run_dir = Path(ws.full_path).resolve()
     tracker = Tracker(

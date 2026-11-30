@@ -22,6 +22,7 @@ or runs on the same node where simulation outputs were staged.
 
 import gzip
 import os
+from pathlib import Path
 import pandas as pd
 import numpy as np
 import geopandas as gpd
@@ -65,7 +66,32 @@ dtypes = {
 }
 
 
-def copy_outputs_to_mep(settings, year, iter, workspace: Workspace):
+def _read_table_from_path(
+    path: Path, *, csv_dtype: dict[str, str] | None = None
+) -> pd.DataFrame:
+    if str(path).endswith(".parquet"):
+        df = pd.read_parquet(path)
+        if csv_dtype:
+            for col, target_dtype in csv_dtype.items():
+                if col in df.columns:
+                    df[col] = df[col].astype(target_dtype)
+        return df
+    return pd.read_csv(path, dtype=csv_dtype)
+
+
+def copy_outputs_to_mep(
+    settings,
+    year,
+    iter,
+    workspace: Workspace,
+    *,
+    network_path: Path | None = None,
+    linkstats_path: Path | None = None,
+    households_path: Path | None = None,
+    persons_path: Path | None = None,
+    plans_path: Path | None = None,
+    usim_datastore_path: Path | None = None,
+):
     if workspace is not None:
         asim_output_data_dir = str(workspace.get_asim_output_dir())
         mep_folder = settings.postprocessing.mep_output_folder
@@ -87,8 +113,16 @@ def copy_outputs_to_mep(settings, year, iter, workspace: Workspace):
         "year-{0}-iteration-{1}".format(year, iter),
     )
 
-    def copy_with_compression_asim_file_to_mep(asim_file_name, mep_file_name):
-        asim_file_path = os.path.join(asim_output_data_dir, asim_file_name)
+    def copy_with_compression_asim_file_to_mep(
+        asim_file_name: str,
+        mep_file_name: str,
+        explicit_path: Path | None = None,
+    ):
+        asim_file_path = (
+            str(explicit_path)
+            if explicit_path is not None
+            else os.path.join(asim_output_data_dir, asim_file_name)
+        )
         mep_file_path = os.path.join(mep_output_data_dir, mep_file_name)
         logger.info(
             "Copying asim file %s to beam input scenario file %s",
@@ -97,53 +131,88 @@ def copy_outputs_to_mep(settings, year, iter, workspace: Workspace):
         )
 
         if os.path.exists(asim_file_path):
-            with open(asim_file_path, "rb") as f_in, gzip.open(
-                mep_file_path, "wb"
-            ) as f_out:
-                f_out.writelines(f_in)
+            if asim_file_path.endswith(".gz"):
+                shutil.copy(asim_file_path, mep_file_path)
+            else:
+                with open(asim_file_path, "rb") as f_in, gzip.open(
+                    mep_file_path, "wb"
+                ) as f_out:
+                    f_out.writelines(f_in)
 
     def copy_urbansim_outputs_to_mep():
-        data_dir = (
-            str(workspace.get_usim_mutable_data_dir())
-            if workspace is not None
-            else settings.urbansim.local_mutable_data_folder
-        )
-        usim_output_store_name = get_usim_datastore_fname(
-            settings, io="input", year=year
-        )
-        usim_output_store_path = os.path.join(data_dir, usim_output_store_name)
+        if usim_datastore_path is not None:
+            usim_output_store_path = str(usim_datastore_path)
+        else:
+            data_dir = (
+                str(workspace.get_usim_mutable_data_dir())
+                if workspace is not None
+                else settings.urbansim.local_mutable_data_folder
+            )
+            usim_output_store_name = get_usim_datastore_fname(
+                settings, io="input", year=year
+            )
+            usim_output_store_path = os.path.join(data_dir, usim_output_store_name)
         if not os.path.exists(usim_output_store_path):
             raise ValueError(
                 "No output data store found at {0}".format(usim_output_store_path)
             )
-        usim_output_store = pd.HDFStore(usim_output_store_path)
-        jobs = usim_output_store.get("jobs")
-        blocks = usim_output_store.get("blocks").reset_index()
-        blocks["block_id"] = blocks.block_id.str.pad(15, "left", "0")
-        jobs.to_csv(os.path.join(mep_output_data_dir, "jobs.csv.gz"))
-        blocks.to_csv(os.path.join(mep_output_data_dir, "blocks.csv.gz"), index=False)
-        usim_output_store.close()
+        usim_output_store = pd.HDFStore(usim_output_store_path, mode="r")
+        try:
+            jobs = usim_output_store.get("jobs")
+            blocks = usim_output_store.get("blocks").reset_index()
+            blocks["block_id"] = blocks.block_id.str.pad(15, "left", "0")
+            jobs.to_csv(os.path.join(mep_output_data_dir, "jobs.csv.gz"))
+            blocks.to_csv(
+                os.path.join(mep_output_data_dir, "blocks.csv.gz"), index=False
+            )
+        finally:
+            usim_output_store.close()
 
     def copy_asim_files_to_mep():
-        ds = pd.HDFStore(os.path.join(asim_output_data_dir, "pipeline.h5"))
-        trips = ds.get("trips/trip_mode_choice")
-        trips.value_counts(["destination", "purpose"]).unstack(fill_value=0).to_csv(
-            os.path.join(mep_output_data_dir, "activity_frequency.csv.gz")
-        )
-        geometries = ds.get("/land_use/init")
-        geometries.to_csv(os.path.join(mep_output_data_dir, "geometries.csv.gz"))
-        copy_with_compression_asim_file_to_mep("final_plans.csv", "plans.csv.gz")
+        pipeline_path = os.path.join(asim_output_data_dir, "pipeline.h5")
+        if os.path.exists(pipeline_path):
+            ds = pd.HDFStore(pipeline_path, mode="r")
+            try:
+                trips = ds.get("trips/trip_mode_choice")
+                trips.value_counts(["destination", "purpose"]).unstack(
+                    fill_value=0
+                ).to_csv(os.path.join(mep_output_data_dir, "activity_frequency.csv.gz"))
+                geometries = ds.get("/land_use/init")
+                geometries.to_csv(
+                    os.path.join(mep_output_data_dir, "geometries.csv.gz")
+                )
+            finally:
+                ds.close()
+        else:
+            logger.warning(
+                "Skipping pipeline.h5 MEP exports; file not found at %s", pipeline_path
+            )
         copy_with_compression_asim_file_to_mep(
-            "final_households.csv", "households.csv.gz"
+            "final_plans.csv", "plans.csv.gz", plans_path
         )
-        copy_with_compression_asim_file_to_mep("final_persons.csv", "persons.csv.gz")
+        copy_with_compression_asim_file_to_mep(
+            "final_households.csv", "households.csv.gz", households_path
+        )
+        copy_with_compression_asim_file_to_mep(
+            "final_persons.csv", "persons.csv.gz", persons_path
+        )
         copy_with_compression_asim_file_to_mep("final_land_use.csv", "land_use.csv.gz")
 
     def copy_beam_files_to_mep(workspace: Workspace):
-        shutil.copy(
-            os.path.join(beam_iter_output_dir, "network.csv.gz"),
-            os.path.join(mep_output_data_dir, "network.csv.gz"),
+        resolved_network = (
+            str(network_path)
+            if network_path is not None
+            else os.path.join(beam_iter_output_dir, "network.csv.gz")
         )
+        try:
+            shutil.copy(
+                resolved_network,
+                os.path.join(mep_output_data_dir, "network.csv.gz"),
+            )
+        except FileNotFoundError:
+            logger.error(
+                "Missing expected beam output file {0}".format(resolved_network)
+            )
         try:
             shutil.copy(
                 os.path.join(beam_iter_output_dir, "output_network.xml.gz"),
@@ -155,15 +224,22 @@ def copy_outputs_to_mep(settings, year, iter, workspace: Workspace):
                     os.path.join(beam_iter_output_dir, "output_network.xml.gz")
                 )
             )
-        linkstats_path = os.path.join(
-            beam_iter_output_dir, "ITERS", "it.0", "0.linkstats.csv.gz"
+        resolved_linkstats_path = (
+            str(linkstats_path)
+            if linkstats_path is not None
+            else os.path.join(
+                beam_iter_output_dir, "ITERS", "it.0", "0.linkstats.csv.gz"
+            )
         )
         try:
             shutil.copy(
-                linkstats_path, os.path.join(mep_output_data_dir, "linkstats.csv.gz")
+                resolved_linkstats_path,
+                os.path.join(mep_output_data_dir, "linkstats.csv.gz"),
             )
         except FileNotFoundError:
-            logger.error("Missing expected beam output file {0}".format(linkstats_path))
+            logger.error(
+                "Missing expected beam output file {0}".format(resolved_linkstats_path)
+            )
         parkingStats = os.path.join(
             beam_iter_output_dir, "ITERS", "it.0", "0.parkingStats.csv"
         )
@@ -227,12 +303,13 @@ def copy_outputs_to_mep(settings, year, iter, workspace: Workspace):
         mep_gtfs_dir = os.path.join(mep_output_data_dir, "GTFS")
         if not os.path.exists(mep_gtfs_dir):
             os.makedirs(mep_gtfs_dir)
-        for file in os.listdir(beam_router_dir):
-            if file.endswith(".zip"):
-                shutil.copy(
-                    os.path.join(beam_router_dir, file),
-                    os.path.join(mep_gtfs_dir, file),
-                )
+        if os.path.isdir(beam_router_dir):
+            for file in os.listdir(beam_router_dir):
+                if file.endswith(".zip"):
+                    shutil.copy(
+                        os.path.join(beam_router_dir, file),
+                        os.path.join(mep_gtfs_dir, file),
+                    )
         try:
             shutil.copy(
                 os.path.join(beam_iter_output_dir, "totalsByMode.csv"),
@@ -265,19 +342,29 @@ def copy_outputs_to_mep(settings, year, iter, workspace: Workspace):
     copy_beam_files_to_mep(workspace)
 
 
-def _load_events_file(settings, year, replanning_iteration_number, beam_iteration=0):
-    beam_output_dir = settings.beam.local_output_folder
-    region = settings.run.region
-    iteration_output_dir = "year-{0}-iteration-{1}".format(
-        year, replanning_iteration_number
-    )
-    events_dir = os.path.join(
-        "ITERS",
-        "it.{0}".format(beam_iteration),
-        "{0}.events.csv.gz".format(beam_iteration),
-    )
-    path = os.path.join(beam_output_dir, region, iteration_output_dir, events_dir)
-    events = pd.read_csv(path, dtype=dtypes)
+def _load_events_file(
+    settings,
+    year,
+    replanning_iteration_number,
+    beam_iteration=0,
+    *,
+    events_path: Path | None = None,
+):
+    if events_path is not None:
+        events = _read_table_from_path(events_path, csv_dtype=dtypes)
+    else:
+        beam_output_dir = settings.beam.local_output_folder
+        region = settings.run.region
+        iteration_output_dir = "year-{0}-iteration-{1}".format(
+            year, replanning_iteration_number
+        )
+        events_dir = os.path.join(
+            "ITERS",
+            "it.{0}".format(beam_iteration),
+            "{0}.events.csv.gz".format(beam_iteration),
+        )
+        path = os.path.join(beam_output_dir, region, iteration_output_dir, events_dir)
+        events = pd.read_csv(path, dtype=dtypes)
 
     # Adding scenario info
     scenario_defs = settings.postprocessing.scenario_definitions
@@ -935,6 +1022,12 @@ def _read_asim_utilities(settings, year, iteration):
     trip_utility_location = os.path.join(
         asim_output_data_dir, iteration_output_dir, "trip_mode_choice.zip"
     )
+    if not os.path.exists(trip_utility_location):
+        logger.warning(
+            "trip_mode_choice.zip not found at %s; returning empty utilities table",
+            trip_utility_location,
+        )
+        return pd.DataFrame(columns=["trip_id", "mode_choice_logsum"])
     chunks = []
     with zipfile.ZipFile(trip_utility_location) as z:
         for filename in z.namelist():
@@ -1023,27 +1116,56 @@ def _merge_trips_with_utilities(asim_trips, asim_utilities, beam_trips):
     return eventsASim
 
 
-def _read_asim_plans(settings, year, iteration):
+def _read_asim_plans(
+    settings,
+    year,
+    iteration,
+    *,
+    households_path: Path | None = None,
+    persons_path: Path | None = None,
+    tours_path: Path | None = None,
+    trips_path: Path | None = None,
+):
     asim_output_data_dir = settings.activitysim.local_output_folder
     iteration_output_dir = "year-{0}-iteration-{1}".format(year, iteration)
     path = os.path.join(asim_output_data_dir, iteration_output_dir)
+    hh_src = (
+        households_path
+        if households_path is not None
+        else Path(os.path.join(path, "households.csv.gz"))
+    )
+    per_src = (
+        persons_path
+        if persons_path is not None
+        else Path(os.path.join(path, "persons.csv.gz"))
+    )
+    tour_src = (
+        tours_path
+        if tours_path is not None
+        else Path(os.path.join(path, "final_tours.csv.gz"))
+    )
+    trip_src = (
+        trips_path
+        if trips_path is not None
+        else Path(os.path.join(path, "final_trips.csv.gz"))
+    )
     households = (
-        pd.read_csv(os.path.join(path, "households.csv.gz"))
+        _read_table_from_path(hh_src)
         .sort_values(by=["household_id"])
         .reset_index(drop=True)
     )
     persons = (
-        pd.read_csv(os.path.join(path, "persons.csv.gz"))
+        _read_table_from_path(per_src)
         .sort_values(by=["household_id"])
         .reset_index(drop=True)
     )
     tours = (
-        pd.read_csv(os.path.join(path, "final_tours.csv.gz"))
+        _read_table_from_path(tour_src)
         .sort_values(by=["person_id"])
         .reset_index(drop=True)
     )
     trips = (
-        pd.read_csv(os.path.join(path, "final_trips.csv.gz"))
+        _read_table_from_path(trip_src)
         .sort_values(by=["person_id", "tour_id"])
         .reset_index(drop=True)
     )
@@ -1125,22 +1247,29 @@ def build_mep_summaries(trips, settings, year, iteration):
     beam_output_dir = settings.beam.local_output_folder
     region = settings.run.region
     iteration_output_dir = "year-{0}-iteration-{1}".format(year, iteration)
-    totalsByMode.to_csv(
-        os.path.join(beam_output_dir, region, iteration_output_dir, "totalsByMode.csv")
-    )
-    totalsByModeAndTAZ.to_csv(
-        os.path.join(
-            beam_output_dir, region, iteration_output_dir, "totalsByModeAndTAZ.csv"
-        )
-    )
+    summary_dir = os.path.join(beam_output_dir, region, iteration_output_dir)
+    os.makedirs(summary_dir, exist_ok=True)
+    totalsByMode.to_csv(os.path.join(summary_dir, "totalsByMode.csv"))
+    totalsByModeAndTAZ.to_csv(os.path.join(summary_dir, "totalsByModeAndTAZ.csv"))
 
 
-def process_event_file(settings, year, iteration, *, output_path=None):
+def process_event_file(
+    settings,
+    year,
+    iteration,
+    *,
+    output_path=None,
+    events_path: Path | None = None,
+    households_path: Path | None = None,
+    persons_path: Path | None = None,
+    tours_path: Path | None = None,
+    trips_path: Path | None = None,
+):
     try:
         logger.info("Loading utilities")
         utils = _read_asim_utilities(settings, year, iteration)
         logger.info("Loading events")
-        events = _load_events_file(settings, year, iteration)
+        events = _load_events_file(settings, year, iteration, events_path=events_path)
         events = _reformat_events_file(events)
         # TODO: get cost and energy per passenger mile for the different modes
         logger.info("Adding geoms to events")
@@ -1152,7 +1281,15 @@ def process_event_file(settings, year, iteration, *, output_path=None):
         del events
         person_trip_events = _process_person_trip_events(person_trip_events)
         logger.info("Reading asim plans")
-        tour_trips = _read_asim_plans(settings, year, iteration)
+        tour_trips = _read_asim_plans(
+            settings,
+            year,
+            iteration,
+            households_path=households_path,
+            persons_path=persons_path,
+            tours_path=tours_path,
+            trips_path=trips_path,
+        )
         logger.info("Merging final outputs")
         try:
             final_output = _merge_trips_with_utilities(

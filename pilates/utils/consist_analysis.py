@@ -784,11 +784,7 @@ def _single_numeric_value(series: Optional[pd.Series]) -> Optional[int]:
 
 
 def _resolve_linkstats_schema_model() -> Optional[type]:
-    try:
-        from pilates.database.schema.beam_schema import BeamLinkstats
-    except Exception:
-        return None
-    return BeamLinkstats
+    return None
 
 
 def _create_linkstats_grouped_view(
@@ -830,11 +826,8 @@ def _create_linkstats_grouped_view(
         selector["schema_id"] = schema_id
     else:
         schema_model = _resolve_linkstats_schema_model()
-        if schema_model is None:
-            raise ValueError(
-                "Unable to resolve BeamLinkstats schema model and no schema_id provided."
-            )
-        selector["schema"] = schema_model
+        if schema_model is not None:
+            selector["schema"] = schema_model
 
     tracker.create_grouped_view(
         view_name=grouped_view_name,

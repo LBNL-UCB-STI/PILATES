@@ -138,8 +138,3 @@ class StepDefinition(Generic[OutputT]):
             raise ValueError(
                 f"StepDefinition {self.name!r} cannot specify both outputs and output_paths."
             )
-
-
-@dataclass(frozen=True)
-class WorkflowStepProvenanceSpec:
-    builder_key: str

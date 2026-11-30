@@ -19,7 +19,6 @@ if __package__ in {None, ""}:
         sys.path.insert(0, str(repo_root))
 
 from pilates.atlas.preprocessor import _resolve_atlas_h5_table_key
-from pilates.database.schema.registry import get_schema_for_key
 from pilates.generic.records import FileRecord
 from pilates.scripts.run_polaris_population_translation import run_translation
 from pilates.utils.consist_analysis import create_analysis_tracker
@@ -756,12 +755,8 @@ def _relation_columns(relation: Any) -> list[str]:
 
 
 def _schema_for_artifact_key(artifact_key: str) -> Any:
-    schema_cls = get_schema_for_key(artifact_key)
-    if schema_cls is None:
-        raise ValueError(
-            f"No registered schema found for artifact key {artifact_key!r}."
-        )
-    return schema_cls
+    del artifact_key
+    return None
 
 
 def _duckdb_type_for_schema_column(column: Any) -> str:
@@ -806,6 +801,9 @@ def _read_csv_with_schema(
     schema_cls: Any,
     view_name: str,
 ) -> None:
+    if schema_cls is None:
+        conn.read_csv(path).create_view(view_name)
+        return
     raw_view_name = f"{view_name}__raw"
     conn.read_csv(
         path,

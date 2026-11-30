@@ -26,8 +26,8 @@ from pilates.beam.outputs import BeamRunOutputs
 from pilates.beam.runner import BeamRunner
 from pilates.atlas.outputs import AtlasRunOutputs
 from pilates.atlas.runner import AtlasRunner
+from types import SimpleNamespace
 from pilates.config.models import ZonesConfig
-from pilates.runtime.context import WorkflowRuntimeContext
 from pilates.urbansim.outputs import UrbanSimRunOutputs
 from pilates.urbansim.runner import UrbansimRunner
 from pilates.utils import consist_runtime as cr
@@ -189,7 +189,7 @@ def test_stubbed_beam_only_supply_demand_runs_without_activitysim_zarr_inputs(
         activity_demand=False,
         traffic_assignment=True,
     )
-    env["context"] = WorkflowRuntimeContext.from_parts(
+    env["context"] = SimpleNamespace(
         settings=settings,
         state=state,
         workspace=workspace,
@@ -327,7 +327,7 @@ def test_stubbed_activitysim_beam_supply_demand_allows_missing_optional_omx_arch
         activity_demand=True,
         traffic_assignment=True,
     )
-    env["context"] = WorkflowRuntimeContext.from_parts(
+    env["context"] = SimpleNamespace(
         settings=settings,
         state=state,
         workspace=workspace,
@@ -532,7 +532,7 @@ def test_stubbed_land_use_atlas_stage_keeps_usim_datastore_out_of_atlas_run_outp
         activity_demand=False,
         traffic_assignment=False,
     )
-    env["context"] = WorkflowRuntimeContext.from_parts(
+    env["context"] = SimpleNamespace(
         settings=settings,
         state=state,
         workspace=workspace,

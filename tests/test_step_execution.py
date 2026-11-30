@@ -1365,3 +1365,266 @@ def test_execute_step_strict_resume_raises_scenario_drift_error_on_prefix_miss(
         )
 
     assert body_called is False
+
+
+def test_interrupted_scenario_strict_resume_raises_scenario_drift_error_on_step2_mutation(
+    tmp_path: Path,
+) -> None:
+    import duckdb
+    from pilates.runtime.launcher import query_expected_prefix_steps
+    from pilates.workflows.step_execution import ScenarioDriftError
+
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TABLE run (
+                id VARCHAR,
+                parent_run_id VARCHAR,
+                model_name VARCHAR,
+                status VARCHAR,
+                started_at TIMESTAMP
+            )
+            """
+        )
+        # Interrupted prior parent (status='running') with 3 completed child steps.
+        con.execute(
+            """
+            INSERT INTO run VALUES
+            ('pilates-run--sfbay--01', NULL, 'pilates_orchestrator', 'running', TIMESTAMP '2026-11-30 10:00:00'),
+            ('step-1', 'pilates-run--sfbay--01', 'urbansim_run', 'completed', TIMESTAMP '2026-11-30 10:01:00'),
+            ('step-2', 'pilates-run--sfbay--01', 'atlas_run', 'completed', TIMESTAMP '2026-11-30 10:02:00'),
+            ('step-3', 'pilates-run--sfbay--01', 'activitysim_run', 'completed', TIMESTAMP '2026-11-30 10:03:00'),
+            ('pilates-run--sfbay--02', NULL, 'pilates_orchestrator', 'failed', TIMESTAMP '2026-11-30 11:00:00')
+            """
+        )
+        expected_prefix = query_expected_prefix_steps(
+            SimpleNamespace(db=SimpleNamespace(connection=con)),
+            "pilates-run--sfbay",
+        )
+    finally:
+        con.close()
+
+    assert expected_prefix == 3
+
+    step2_body_called = False
+
+    def _step1_body(**_: object) -> dict[str, object]:
+        return {"result": "step1"}
+
+    def _step2_body(**_: object) -> dict[str, object]:
+        nonlocal step2_body_called
+        step2_body_called = True
+        return {"result": "step2-mutated"}
+
+    supplied = StepCallInputs(inputs={})
+    settings = SimpleNamespace(run=SimpleNamespace(resume_policy="strict"))
+    workspace = SimpleNamespace(
+        full_path=str(tmp_path),
+        step_execution_counter=0,
+        expected_prefix_steps=expected_prefix,
+    )
+
+    step1_def = StepDefinition(
+        name="step_1",
+        function=_step1_body,
+        resolve_inputs=lambda **_: supplied,
+        cache_options=lambda **_: CacheOptions(cache_hydration="metadata"),
+        outputs=lambda **_: {},
+        project_outputs=lambda outputs, **_: outputs["result"],
+        input_contract=_EXAMPLE_INPUT_CONTRACT,
+    )
+    step2_def = StepDefinition(
+        name="step_2",
+        function=_step2_body,
+        resolve_inputs=lambda **_: supplied,
+        cache_options=lambda **_: CacheOptions(cache_hydration="metadata"),
+        outputs=lambda **_: {},
+        project_outputs=lambda outputs, **_: outputs["result"],
+        input_contract=_EXAMPLE_INPUT_CONTRACT,
+    )
+
+    # Step 1 replays as cache hit (does not invoke fn).
+    hit_scenario = SimpleNamespace(
+        coupler="coupler",
+        tracker=None,
+        run=lambda **kwargs: SimpleNamespace(outputs={"result": "cached-step1"}),
+    )
+    _, projected_step1 = execute_step(
+        scenario=hit_scenario,
+        definition=step1_def,
+        settings=settings,
+        state="state",
+        workspace=workspace,
+        stage="stage",
+        year=None,
+        iteration=None,
+        phase=None,
+        step_inputs=supplied,
+    )
+    assert projected_step1 == "cached-step1"
+    assert workspace.step_execution_counter == 1
+
+    # Step 2 suffers config mutation -> cache miss inside expected_prefix_steps=3.
+    def _simulate_cache_miss(**kwargs: object) -> SimpleNamespace:
+        kwargs["fn"]()
+        return SimpleNamespace(outputs={"result": "unexpected"})
+
+    miss_scenario = SimpleNamespace(
+        coupler="coupler", tracker=None, run=_simulate_cache_miss
+    )
+    with pytest.raises(ScenarioDriftError, match="Strict-resume drift detected"):
+        execute_step(
+            scenario=miss_scenario,
+            definition=step2_def,
+            settings=settings,
+            state="state",
+            workspace=workspace,
+            stage="stage",
+            year=None,
+            iteration=None,
+            phase=None,
+            step_inputs=supplied,
+        )
+
+    assert step2_body_called is False
+
+
+def test_postprocessing_succeeds_without_workspace_iters_using_bound_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+    import pilates.postprocessing.postprocessor as pp
+    from pilates.workflows.steps.postprocessing import _postprocessing_callable
+
+    ws_root = tmp_path / "workspace"
+    ws_root.mkdir()
+    bound_dir = tmp_path / "bound_artifacts"
+    bound_dir.mkdir()
+
+    # Create bound artifacts outside workspace/ITERS (ITERS does not exist).
+    events_path = bound_dir / "0.events.parquet"
+    pd.DataFrame({"time": [1.0], "type": ["actstart"], "person": ["1"]}).to_parquet(
+        events_path
+    )
+    network_path = bound_dir / "network.csv.gz"
+    pd.DataFrame({"linkId": [1]}).to_csv(network_path, index=False, compression="gzip")
+    linkstats_path = bound_dir / "0.linkstats.csv.gz"
+    pd.DataFrame({"link": [1], "volume": [10]}).to_csv(
+        linkstats_path, index=False, compression="gzip"
+    )
+    households_path = bound_dir / "households.csv.gz"
+    pd.DataFrame({"household_id": [1], "income": [50000]}).to_csv(
+        households_path, index=False, compression="gzip"
+    )
+    persons_path = bound_dir / "persons.csv.gz"
+    pd.DataFrame({"person_id": [1], "household_id": [1]}).to_csv(
+        persons_path, index=False, compression="gzip"
+    )
+    plans_path = bound_dir / "plans.csv.gz"
+    pd.DataFrame({"person_id": [1]}).to_csv(plans_path, index=False, compression="gzip")
+    tours_path = bound_dir / "final_tours.csv.gz"
+    pd.DataFrame({"person_id": [1], "tour_id": [10]}).to_csv(
+        tours_path, index=False, compression="gzip"
+    )
+    trips_path = bound_dir / "final_trips.csv.gz"
+    pd.DataFrame({"trip_id": [100], "person_id": [1], "tour_id": [10]}).to_csv(
+        trips_path, index=False, compression="gzip"
+    )
+    usim_path = bound_dir / "usim_datastore.h5"
+    with pd.HDFStore(str(usim_path), mode="w") as store:
+        store.put("jobs", pd.DataFrame({"job_id": [1]}))
+        store.put("blocks", pd.DataFrame({"block_id": ["060014001001000"]}))
+
+    mep_folder = tmp_path / "mep_out"
+    post_folder = tmp_path / "post_out"
+    settings = SimpleNamespace(
+        run=SimpleNamespace(region="sfbay"),
+        activitysim=SimpleNamespace(local_output_folder=str(ws_root / "asim_missing")),
+        beam=SimpleNamespace(
+            local_output_folder=str(ws_root / "beam_missing"),
+            local_input_folder=str(ws_root / "beam_inputs_missing"),
+            router_directory="r5",
+        ),
+        urbansim=SimpleNamespace(
+            local_mutable_data_folder=str(ws_root / "usim_missing")
+        ),
+        postprocessing=SimpleNamespace(
+            enabled=True,
+            mep_output_folder=str(mep_folder),
+            output_folder=str(post_folder),
+            scenario_definitions=SimpleNamespace(
+                name="test", lever="base", lever_position=0
+            ),
+        ),
+    )
+    workspace = SimpleNamespace(
+        full_path=str(ws_root),
+        get_asim_output_dir=lambda: ws_root / "asim_missing",
+        get_beam_output_dir=lambda: ws_root / "beam_missing",
+        get_usim_mutable_data_dir=lambda: ws_root / "usim_missing",
+        get_postprocessing_output_dir=lambda: post_folder,
+    )
+    state = SimpleNamespace(
+        forecast_year=2023, current_year=2023, iteration=0, inner_iter=0
+    )
+
+    assert not (
+        ws_root / "beam_missing" / "sfbay" / "year-2023-iteration-0" / "ITERS"
+    ).exists()
+
+    # Verify _load_events_file and _read_asim_plans read from bound paths without ITERS/.
+    loaded_events = pp._load_events_file(settings, 2023, 0, events_path=events_path)
+    assert len(loaded_events) == 1
+    loaded_plans = pp._read_asim_plans(
+        settings,
+        2023,
+        0,
+        households_path=households_path,
+        persons_path=persons_path,
+        tours_path=tours_path,
+        trips_path=trips_path,
+    )
+    assert list(loaded_plans["trip_id"]) == [100]
+
+    # Verify _postprocessing_callable threads bound paths to process_event_file and copy_outputs_to_mep.
+    seen_event_kwargs: dict[str, object] = {}
+
+    def _fake_process_event_file(*args: object, **kwargs: object) -> None:
+        del args
+        seen_event_kwargs.update(kwargs)
+
+    monkeypatch.setattr(pp, "process_event_file", _fake_process_event_file)
+    _postprocessing_callable(
+        settings=settings,
+        state=state,
+        workspace=workspace,
+        events_parquet=events_path,
+        network=network_path,
+        linkstats=linkstats_path,
+        households=households_path,
+        persons=persons_path,
+        plans=plans_path,
+        tours=tours_path,
+        trips=trips_path,
+        usim_datastore=usim_path,
+    )
+
+    assert seen_event_kwargs["events_path"] == events_path
+    assert seen_event_kwargs["households_path"] == households_path
+    assert seen_event_kwargs["persons_path"] == persons_path
+    assert seen_event_kwargs["tours_path"] == tours_path
+    assert seen_event_kwargs["trips_path"] == trips_path
+
+    mep_year_dir = mep_folder / "2023"
+    for expected_name in (
+        "network.csv.gz",
+        "linkstats.csv.gz",
+        "households.csv.gz",
+        "persons.csv.gz",
+        "plans.csv.gz",
+        "jobs.csv.gz",
+        "blocks.csv.gz",
+    ):
+        assert (mep_year_dir / expected_name).exists(), f"Missing {expected_name}"

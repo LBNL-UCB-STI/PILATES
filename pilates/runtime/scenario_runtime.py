@@ -15,14 +15,7 @@ from typing import (
 if TYPE_CHECKING:
     from pilates.workflows.state import WorkflowState
 
-from pilates.config import PilatesConfig, SettingsLike
-from pilates.utils.io import (
-    compute_model_enabled_flags,
-    get_activity_demand_model,
-    get_traffic_assignment_model,
-)
-from pilates.utils.settings_helper import get as get_setting
-from pilates.workflows.steps import STEP_DEFINITIONS
+from pilates.config import PilatesConfig
 
 logger = logging.getLogger(__name__)
 
@@ -124,82 +117,6 @@ def resolve_cache_epoch(settings: PilatesConfig) -> int:
         return DEFAULT_CACHE_EPOCH
 
 
-def build_schema_steps() -> List[Callable[..., Any]]:
-    """Return committed native Consist callables in canonical step order."""
-    return [definition.function for definition in STEP_DEFINITIONS.values()]
-
-
-def _enabled_schema_step_names(
-    settings: SettingsLike,
-    *,
-    include_optional: bool = True,
-) -> set[str]:
-    flags = compute_model_enabled_flags(settings)
-    enabled: set[str] = set()
-
-    if flags.get("land_use_enabled"):
-        enabled.update({"urbansim_run", "urbansim_postprocess"})
-    if flags.get("vehicle_ownership_model_enabled"):
-        enabled.update({"atlas_preprocess", "atlas_run", "atlas_postprocess"})
-
-    activity_model = get_activity_demand_model(settings)
-    if flags.get("activity_demand_enabled") and (
-        activity_model is None or activity_model == "activitysim"
-    ):
-        enabled.update(
-            {
-                "activitysim_preprocess",
-                "activitysim_run",
-                "activitysim_postprocess",
-            }
-        )
-
-    traffic_model = get_traffic_assignment_model(settings)
-    if flags.get("traffic_assignment_enabled") and (
-        traffic_model is None or traffic_model == "beam"
-    ):
-        schedule = str(
-            get_setting(settings, "beam.full_skim.run_schedule", default="disabled")
-            or "disabled"
-        )
-        if schedule == "standalone":
-            if include_optional:
-                enabled.add("beam_preprocess")
-                enabled.add("beam_full_skim")
-        else:
-            enabled.update({"beam_preprocess", "beam_run", "beam_postprocess"})
-            if include_optional and schedule in {
-                "after_each_iteration",
-                "after_final_iteration",
-            }:
-                enabled.add("beam_full_skim")
-
-    if include_optional and bool(
-        get_setting(settings, "postprocessing.enabled", default=False)
-    ):
-        enabled.add("postprocessing")
-
-    return enabled
-
-
-def filter_schema_steps_for_enabled_models(
-    steps: List[Callable[..., Any]],
-    *,
-    settings: SettingsLike,
-    include_optional: bool = True,
-) -> List[Callable[..., Any]]:
-    enabled_step_names = _enabled_schema_step_names(
-        settings,
-        include_optional=include_optional,
-    )
-    enabled_step_functions = {
-        definition.function
-        for step_name, definition in STEP_DEFINITIONS.items()
-        if step_name in enabled_step_names
-    }
-    return [step_func for step_func in steps if step_func in enabled_step_functions]
-
-
 def build_scenario_runtime_contract(
     *,
     settings: PilatesConfig,
@@ -209,8 +126,6 @@ def build_scenario_runtime_contract(
     seed: Optional[int],
     cache_epoch: int,
     build_scenario_consist_kwargs_fn: Callable[[Any], Dict[str, Any]],
-    build_schema_steps_fn: Callable[[], List[Callable[..., Any]]],
-    filter_schema_steps_for_enabled_models_fn: Callable[..., List[Callable[..., Any]]],
     merge_epoch_facet_fn: Callable[..., Dict[str, Any]],
     scenario_name_template: str,
 ) -> Dict[str, Any]:
@@ -240,17 +155,9 @@ def build_scenario_runtime_contract(
     scenario_kwargs.setdefault("name_template", scenario_name_template)
     scenario_kwargs.setdefault("cache_epoch", cache_epoch)
 
-    schema_steps_all = build_schema_steps_fn()
-    schema_steps_enabled = filter_schema_steps_for_enabled_models_fn(
-        schema_steps_all,
-        settings=settings,
-        include_optional=True,
-    )
     required_output_keys: List[str] = []
     scenario_kwargs["require_outputs"] = required_output_keys
     return {
         "scenario_kwargs": scenario_kwargs,
-        "schema_steps_all": schema_steps_all,
-        "schema_steps_enabled": schema_steps_enabled,
         "required_output_keys": required_output_keys,
     }

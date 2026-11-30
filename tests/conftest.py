@@ -49,10 +49,10 @@ def golden_stub_env(tmp_path, monkeypatch):
 # Shared strongly-typed conforming Workspace & WorkflowRuntimeContext doubles
 # ============================================================================
 
+from types import SimpleNamespace  # noqa: E402
 from typing import Any, Callable, Optional  # noqa: E402
 
 from pilates.config.models import PilatesConfig  # noqa: E402
-from pilates.runtime.context import WorkflowRuntimeContext  # noqa: E402
 from pilates.workflows.state import WorkflowState  # noqa: E402
 from pilates.workspace import Workspace  # noqa: E402
 
@@ -315,8 +315,8 @@ def make_conforming_workflow_runtime_context(
     on_archive_commit: Optional[Callable[[str], None]] = None,
     expected_prefix_steps: int = 0,
     **workspace_kwargs: Any,
-) -> WorkflowRuntimeContext:
-    """Factory helper to create a fully initialized conforming WorkflowRuntimeContext."""
+) -> SimpleNamespace:
+    """Factory helper to create a fully initialized conforming runtime context."""
     root = Path(tmp_path)
     if settings is None:
         settings = make_conforming_settings(root)
@@ -326,12 +326,20 @@ def make_conforming_workflow_runtime_context(
         )
     if state is None:
         state = WorkflowState.from_settings(settings)
-    return WorkflowRuntimeContext.from_parts(
+    return SimpleNamespace(
         settings=settings,
         state=state,
         workspace=workspace,
-        on_archive_commit=on_archive_commit,
-        expected_prefix_steps=expected_prefix_steps,
+        on_archive_commit=(
+            on_archive_commit
+            if on_archive_commit is not None
+            else workspace.on_archive_commit
+        ),
+        expected_prefix_steps=(
+            expected_prefix_steps
+            if expected_prefix_steps != 0
+            else workspace.expected_prefix_steps
+        ),
     )
 
 
@@ -351,7 +359,7 @@ def conforming_workspace(tmp_path: Path) -> ConformingTestWorkspace:
 
 
 @pytest.fixture
-def conforming_context(tmp_path: Path) -> WorkflowRuntimeContext:
+def conforming_context(tmp_path: Path) -> SimpleNamespace:
     return make_conforming_workflow_runtime_context(tmp_path)
 
 

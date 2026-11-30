@@ -6,7 +6,6 @@ from dataclasses import dataclass, field, replace
 import logging
 import os
 from pathlib import Path
-import sys
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 from consist import Artifact
@@ -680,12 +679,7 @@ def run_vehicle_ownership_stage(
                 atlas=replace(sim_state.atlas, hh_cars=hh_cars_ref),
             )
         except Exception:
-            if plan_recorder is not None:
-                raise
-            from pilates.utils.failure_handling import persist_state_on_error
-
-            persist_state_on_error(state, f"ATLAS year {atlas_year}")
-            sys.exit(1)
+            raise
 
     _sync_coupler(scenario, sim_state, last_synced=last_synced)
     return sim_state
@@ -918,7 +912,7 @@ def _maybe_fail_after_beam_run_for_canary(*, year: int, iteration: int) -> None:
     message = (
         "Injected failure after completed beam_run for restart canary "
         f"({_FAIL_AFTER_BEAM_RUN_ENV}=1, year={year}, iteration={iteration}). "
-        "Unset the environment variable before restarting from run_state.yaml."
+        "Unset the environment variable before resuming."
     )
     logger.error(message)
     raise RuntimeError(message)

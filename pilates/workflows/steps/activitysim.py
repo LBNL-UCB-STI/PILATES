@@ -61,7 +61,6 @@ from pilates.workflows.artifact_keys import (
     USIM_POPULATION_SOURCE_H5,
     ZARR_SKIMS,
 )
-from pilates.workflows.runtime_overlays import resolve_runtime_input_output_overrides
 from pilates.workflows.state_helpers import (
     requires_prior_beam_skim_handoff,
     resolve_forecast_year,
@@ -601,16 +600,27 @@ def _activitysim_postprocess_resolver(
 ) -> StepCallInputs:
     active_sim_state = sim_state if sim_state is not None else SimState()
     ensure_activitysim_mutable_configs(settings, workspace)
-    required_roles, optional_roles = resolve_runtime_input_output_overrides(
-        step_name="activitysim_postprocess",
-        land_use_enabled=_land_use_enabled(state),
-        run_mode=None,
-        required_inputs=(
-            *_ACTIVITYSIM_POSTPROCESS_BASE_REQUIRED_ROLES,
-            *configured_asim_output_keys(settings),
-        ),
-        optional_inputs=_ACTIVITYSIM_POSTPROCESS_OPTIONAL_ROLES,
+    base_required = (
+        *_ACTIVITYSIM_POSTPROCESS_BASE_REQUIRED_ROLES,
+        *configured_asim_output_keys(settings),
     )
+    if _land_use_enabled(state):
+        required_roles = tuple(
+            dict.fromkeys(
+                (*base_required, USIM_POPULATION_SOURCE_H5, USIM_DATASTORE_CURRENT_H5)
+            )
+        )
+        optional_roles = tuple(
+            key
+            for key in (
+                *_ACTIVITYSIM_POSTPROCESS_OPTIONAL_ROLES,
+                USIM_DATASTORE_BASE_H5,
+            )
+            if key not in {USIM_POPULATION_SOURCE_H5, USIM_DATASTORE_CURRENT_H5}
+        )
+    else:
+        required_roles = base_required
+        optional_roles = _ACTIVITYSIM_POSTPROCESS_OPTIONAL_ROLES
     resolved = _native_activitysim_step_inputs(
         step_name="activitysim_postprocess",
         required_roles=required_roles,
@@ -1327,7 +1337,7 @@ activitysim_preprocess = StepDefinition(
     outputs=activitysim_preprocess_output_paths,
     execution_options=_activitysim_execution_options,
     cache_options=_metadata_cache_options(),
-    archive_outputs=True,
+    archive_outputs=False,
 )
 activitysim_run = StepDefinition(
     name="activitysim_run",
