@@ -614,6 +614,16 @@ def test_urbansim_run_step_lineage_mode_and_cold_scratch_execution(
     )
 
     with ContractValidatingContainerBackend(delegate_through_consist=True) as backend:
+        from pilates.workflows.sim_state import LandUseState, SimState
+
+        region_id = env.settings.urbansim.region_mappings["region_to_region_id"][
+            env.settings.run.region
+        ]
+        usim_base_h5 = (
+            Path(env.workspace.get_usim_mutable_data_dir())
+            / f"custom_mpo_{region_id}_model_data.h5"
+        )
+        base_sim_state = SimState(land_use=LandUseState(current_h5=usim_base_h5))
         with env.scenario_context("urbansim_lineage_warm") as sc1:
             _, res1 = _exec_step(
                 scenario=sc1,
@@ -625,6 +635,7 @@ def test_urbansim_run_step_lineage_mode_and_cold_scratch_execution(
                 year=2015,
                 iteration=0,
                 phase="run",
+                sim_state=base_sim_state,
             )
             assert res1 is not None
             out_h5 = Path(res1.usim_datastore_h5)
@@ -659,6 +670,7 @@ def test_urbansim_run_step_lineage_mode_and_cold_scratch_execution(
                 year=2015,
                 iteration=0,
                 phase="run",
+                sim_state=base_sim_state,
             )
             assert res2 is not None
             assert Path(res2.usim_datastore_h5).exists()
@@ -2019,6 +2031,7 @@ def test_atlas_continuation_input_hydration_on_wiped_scratch_restart(
 
         restart_settings = env.settings.model_copy(deep=True)
         restart_settings.runtime.options.run_dir = str(archive_run_dir)
+        restart_settings.run.resume_policy = "recompute"
         # Change adscen to force ATLAS container execution (cache miss) in Year 2017
         restart_settings.atlas.adscen = "custom_incentives"
 
