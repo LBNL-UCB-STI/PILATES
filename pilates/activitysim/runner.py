@@ -25,13 +25,16 @@ from pilates.activitysim.config_roots import (
     ActivitySimConfigRoot,
     configured_activitysim_main_configs_dir,
     configured_activitysim_sharrow,
+    derive_activitysim_replan_seed,
     required_activitysim_config_roots,
     resolve_activitysim_sharrow_enabled,
+    sync_activitysim_replan_settings,
     sync_activitysim_sharrow_configs,
 )
 from pilates.generic.runner import GenericRunner
 from pilates.workspace import Workspace
 from pilates.workflows.scope import StepScope
+from pilates.utils.settings_helper import get as get_setting
 from pilates.utils.zone_utils import ensure_0_based_and_flag_zarr_skims
 from pilates.activitysim.outputs import (
     ActivitySimPreprocessOutputs,
@@ -499,12 +502,16 @@ class ActivitysimNumbaWarmup(GenericRunner):
 
     @staticmethod
     def get_base_asim_cmd(
-        settings: PilatesConfig, household_sample_size=None, num_processes=None
+        settings: PilatesConfig,
+        household_sample_size=None,
+        num_processes=None,
+        iteration: int | None = None,
     ):
         return ActivitysimRunner.get_base_asim_cmd(
             settings,
             household_sample_size=household_sample_size,
             num_processes=num_processes,
+            iteration=iteration,
         )
 
     @staticmethod
@@ -899,11 +906,18 @@ class ActivitysimRunner(GenericRunner):
 
     @staticmethod
     def get_base_asim_cmd(
-        settings: PilatesConfig, household_sample_size=None, num_processes=None
+        settings: PilatesConfig,
+        household_sample_size=None,
+        num_processes=None,
+        iteration: int | None = None,
     ):
         formattable_asim_cmd = settings.activitysim.command_template
         if not household_sample_size:
-            household_sample_size = settings.activitysim.household_sample_size
+            replan_samp = int(settings.activitysim.replan_hh_samp_size or 0)
+            if iteration is not None and int(iteration) > 0 and replan_samp > 0:
+                household_sample_size = replan_samp
+            else:
+                household_sample_size = settings.activitysim.household_sample_size
         num_processes = num_processes or settings.activitysim.num_processes
         chunk_size = settings.activitysim.chunk_size  # default no chunking
         base_asim_cmd = formattable_asim_cmd.format(
@@ -1235,7 +1249,24 @@ class ActivitysimRunner(GenericRunner):
                 )
             )
 
-        asim_cmd = self.get_base_asim_cmd(settings)
+        iteration = int(self.state.current_inner_iter or 0)
+        year = int(self.state.current_year or 0)
+        replan_samp = int(settings.activitysim.replan_hh_samp_size or 0)
+        if iteration > 0 and replan_samp > 0:
+            base_seed = int(get_setting(settings, "activitysim.random_seed", 0) or 0)
+            replan_seed = derive_activitysim_replan_seed(
+                base_seed=base_seed,
+                year=year,
+                iteration=iteration,
+            )
+            sync_activitysim_replan_settings(
+                launch_context.mutable_configs_dir,
+                main_configs_dir=configured_activitysim_main_configs_dir(settings),
+                households_sample_size=replan_samp,
+                rng_base_seed=replan_seed,
+            )
+
+        asim_cmd = self.get_base_asim_cmd(settings, iteration=iteration)
         container_environment = _asim_container_environment()
         _log_activitysim_launch_context(
             image=activity_demand_image,

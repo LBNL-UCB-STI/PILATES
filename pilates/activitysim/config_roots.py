@@ -99,6 +99,65 @@ def sync_activitysim_sharrow_configs(
     return updated_files
 
 
+def derive_activitysim_replan_seed(
+    *,
+    base_seed: int = 0,
+    year: int = 0,
+    iteration: int = 0,
+) -> int:
+    """Derive a deterministic non-negative RNG seed for ActivitySim replanning."""
+    return int(
+        (int(base_seed) + int(year) * 1009 + int(iteration) * 9176) % (2**31 - 1)
+    )
+
+
+def sync_activitysim_replan_settings(
+    configs_root: str | Path,
+    *,
+    main_configs_dir: str = "configs_extended",
+    households_sample_size: int | None = None,
+    rng_base_seed: int | None = None,
+) -> list[Path]:
+    """Synchronize ``households_sample_size`` and ``rng_base_seed`` into staged ``settings.yaml``."""
+    if households_sample_size is None and rng_base_seed is None:
+        return []
+    root_path = Path(configs_root)
+    if not root_path.is_dir():
+        return []
+    normalized_main = ActivitySimConfigRoot.parse(main_configs_dir).as_posix()
+    updated_files: list[Path] = []
+    for config_root in required_activitysim_config_roots(normalized_main):
+        settings_path = config_root.path_under(root_path) / "settings.yaml"
+        if not settings_path.is_file():
+            continue
+        loaded = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            continue
+        root_name = config_root.as_posix()
+        changed = False
+        if households_sample_size is not None and (
+            "households_sample_size" in loaded
+            or root_name in {normalized_main, "configs"}
+        ):
+            if loaded.get("households_sample_size") != int(households_sample_size):
+                loaded["households_sample_size"] = int(households_sample_size)
+                changed = True
+        if rng_base_seed is not None and (
+            "rng_base_seed" in loaded or root_name in {normalized_main, "configs"}
+        ):
+            if loaded.get("rng_base_seed") != int(rng_base_seed):
+                loaded["rng_base_seed"] = int(rng_base_seed)
+                changed = True
+        if not changed:
+            continue
+        settings_path.write_text(
+            yaml.safe_dump(loaded, sort_keys=False),
+            encoding="utf-8",
+        )
+        updated_files.append(settings_path)
+    return updated_files
+
+
 def resolve_activitysim_sharrow_enabled(
     settings: object,
     *,

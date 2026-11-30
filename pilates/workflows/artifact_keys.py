@@ -33,6 +33,8 @@ ATLAS_VEHICLES2_OUTPUT = "atlas_vehicles2_output"
 ASIM_LAND_USE_IN = "land_use_asim_in"
 ASIM_HOUSEHOLDS_IN = "households_asim_in"
 ASIM_PERSONS_IN = "persons_asim_in"
+ASIM_MAPPED_JOBS = "mapped_jobs"
+ASIM_MAPPED_BLOCKS = "mapped_blocks"
 ASIM_OMX_SKIMS = "omx_skims"
 # ``omx_skims`` is a cross-model semantic role used by UrbanSim, ATLAS, and
 # ActivitySim. ``ASIM_OMX_SKIMS`` remains for compatibility with the existing

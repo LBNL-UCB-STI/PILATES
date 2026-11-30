@@ -101,7 +101,8 @@ def test_plan_pilates_multi_year_full_stack_and_subyears(tmp_path: Path):
     assert "atlas_preprocess" in step_names
     assert "atlas_run" in step_names
     assert "atlas_postprocess" in step_names
-    assert "activitysim_preprocess" in step_names
+    assert "asim_align_zones" in step_names
+    assert "asim_stage_pop" in step_names
     assert "activitysim_run" in step_names
     assert "activitysim_postprocess" in step_names
     assert "beam_preprocess" in step_names
@@ -156,7 +157,8 @@ def test_plan_pilates_activitysim_only(tmp_path: Path):
 
     step_names = [step.step_name for step in plan.steps]
     assert step_names == [
-        "activitysim_preprocess",
+        "asim_align_zones",
+        "asim_stage_pop",
         "activitysim_run",
         "activitysim_postprocess",
     ]

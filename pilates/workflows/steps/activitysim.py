@@ -14,7 +14,9 @@ from consist.types import OutputArtifactSpec
 
 from pilates.activitysim.preprocessor import (
     ActivitysimPreprocessor,
+    align_asim_zones,
     ensure_activitysim_mutable_configs,
+    stage_asim_population,
 )
 from pilates.activitysim.config_roots import (
     ActivitySimConfigRoot,
@@ -52,6 +54,8 @@ from pilates.utils.state_access import iteration_index
 from pilates.workflows.artifact_keys import (
     ASIM_HOUSEHOLDS_IN,
     ASIM_LAND_USE_IN,
+    ASIM_MAPPED_BLOCKS,
+    ASIM_MAPPED_JOBS,
     ASIM_OMX_SKIMS,
     ASIM_PERSONS_IN,
     FINAL_SKIMS_OMX,
@@ -202,6 +206,62 @@ def activitysim_preprocess_output_paths(
         )
         for key in output_keys
         if candidate_paths.get(key) is not None
+    }
+
+
+def asim_align_zones_output_paths(
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+    step_inputs: StepCallInputs | None = None,
+) -> Dict[str, Any]:
+    """Declare cache-recoverable once-per-year zone-alignment outputs."""
+    del step_inputs
+    asim_data_dir = Path(workspace.get_asim_mutable_data_dir())
+    candidate_paths = {
+        ASIM_LAND_USE_IN: asim_data_dir / "land_use.csv",
+        ASIM_MAPPED_JOBS: asim_data_dir / "mapped_jobs.parquet",
+        ASIM_MAPPED_BLOCKS: asim_data_dir / "mapped_blocks.parquet",
+        ASIM_OMX_SKIMS: asim_data_dir / "skims.omx",
+    }
+    profiled_keys = {ASIM_LAND_USE_IN, ASIM_MAPPED_JOBS, ASIM_MAPPED_BLOCKS}
+    output_keys = (
+        ASIM_LAND_USE_IN,
+        ASIM_MAPPED_JOBS,
+        ASIM_MAPPED_BLOCKS,
+        *(
+            ()
+            if requires_prior_beam_skim_handoff(settings=settings, state=state)
+            else (ASIM_OMX_SKIMS,)
+        ),
+    )
+    return {
+        key: OutputArtifactSpec(
+            path=candidate_paths[key], profile_file_schema=key in profiled_keys
+        )
+        for key in output_keys
+        if candidate_paths.get(key) is not None
+    }
+
+
+def asim_stage_pop_output_paths(
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+    step_inputs: StepCallInputs | None = None,
+) -> Dict[str, Any]:
+    """Declare per-iteration population staging outputs (scratch, unarchived)."""
+    del settings, state, step_inputs
+    asim_data_dir = Path(workspace.get_asim_mutable_data_dir())
+    return {
+        ASIM_HOUSEHOLDS_IN: OutputArtifactSpec(
+            path=asim_data_dir / "households.csv", profile_file_schema=True
+        ),
+        ASIM_PERSONS_IN: OutputArtifactSpec(
+            path=asim_data_dir / "persons.csv", profile_file_schema=True
+        ),
     }
 
 
@@ -365,14 +425,38 @@ def _sim_state_role_candidates(
         ASIM_OMX_SKIMS: (
             sim_state.network.skims_omx
             if sim_state.network.skims_omx is not None
-            else sim_state.demand.skims_omx_in
+            else (
+                sim_state.demand.skims_omx_in
+                if sim_state.demand.skims_omx_in is not None
+                else (
+                    sim_state.asim_zone.skims_omx_in
+                    if sim_state.asim_zone is not None
+                    else None
+                )
+            )
         ),
         ZARR_SKIMS: (
             sim_state.network.skims_zarr
             if sim_state.network.skims_zarr is not None
             else sim_state.demand.skims_zarr
         ),
-        ASIM_LAND_USE_IN: sim_state.demand.land_use_csv,
+        ASIM_LAND_USE_IN: (
+            sim_state.demand.land_use_csv
+            if sim_state.demand.land_use_csv is not None
+            else (
+                sim_state.asim_zone.land_use_csv
+                if sim_state.asim_zone is not None
+                else None
+            )
+        ),
+        ASIM_MAPPED_JOBS: (
+            sim_state.asim_zone.mapped_jobs if sim_state.asim_zone is not None else None
+        ),
+        ASIM_MAPPED_BLOCKS: (
+            sim_state.asim_zone.mapped_blocks
+            if sim_state.asim_zone is not None
+            else None
+        ),
         ASIM_HOUSEHOLDS_IN: sim_state.demand.households_in,
         ASIM_PERSONS_IN: sim_state.demand.persons_in,
         "households_asim_out": sim_state.demand.households,
@@ -452,6 +536,80 @@ def _activitysim_preprocess_resolver(
         logical_destinations=ActivitysimPreprocessor.declared_expected_inputs(
             settings, state, workspace
         ),
+        state=state,
+        workspace=workspace,
+        sim_state=active_sim_state,
+    )
+
+
+def _asim_align_zones_resolver(
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+    sim_state: SimState | None = None,
+    **_: Any,
+) -> StepCallInputs:
+    active_sim_state = sim_state if sim_state is not None else SimState()
+    ensure_activitysim_mutable_configs(settings, workspace)
+    requires_beam_skim = requires_prior_beam_skim_handoff(
+        settings=settings,
+        state=state,
+    )
+    return _native_activitysim_step_inputs(
+        step_name="asim_align_zones",
+        required_roles=_ACTIVITYSIM_PREPROCESS_REQUIRED_ROLES,
+        optional_roles=(
+            () if requires_beam_skim else _ACTIVITYSIM_PREPROCESS_OPTIONAL_ROLES
+        ),
+        logical_destinations=ActivitysimPreprocessor.declared_expected_inputs(
+            settings, state, workspace
+        ),
+        state=state,
+        workspace=workspace,
+        sim_state=active_sim_state,
+    )
+
+
+def _asim_stage_pop_resolver(
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+    sim_state: SimState | None = None,
+    **_: Any,
+) -> StepCallInputs:
+    active_sim_state = sim_state if sim_state is not None else SimState()
+    ensure_activitysim_mutable_configs(settings, workspace)
+    # On inner iterations > 0, prefer the latest post-processed H5 datastore if present
+    # so updated work/school locations from prior iterations are staged.
+    if (state.iteration or 0) > 0 and active_sim_state.land_use.current_h5 is not None:
+        active_sim_state = SimState(
+            land_use=type(active_sim_state.land_use)(
+                current_h5=active_sim_state.land_use.current_h5,
+                prior_h5=active_sim_state.land_use.prior_h5,
+                merged_h5=active_sim_state.land_use.merged_h5,
+                forecast_output=active_sim_state.land_use.forecast_output,
+                population_source=active_sim_state.land_use.current_h5,
+            ),
+            atlas=active_sim_state.atlas,
+            asim_zone=active_sim_state.asim_zone,
+            demand=active_sim_state.demand,
+            network=active_sim_state.network,
+            inexus_outputs=active_sim_state.inexus_outputs,
+            extras=active_sim_state.extras,
+        )
+    logical_destinations = dict(
+        ActivitysimPreprocessor.declared_expected_inputs(settings, state, workspace)
+    )
+    logical_destinations[ASIM_MAPPED_BLOCKS] = str(
+        Path(workspace.get_asim_mutable_data_dir()) / "mapped_blocks.parquet"
+    )
+    return _native_activitysim_step_inputs(
+        step_name="asim_stage_pop",
+        required_roles=(USIM_POPULATION_SOURCE_H5, ASIM_MAPPED_BLOCKS),
+        optional_roles=(),
+        logical_destinations=logical_destinations,
         state=state,
         workspace=workspace,
         sim_state=active_sim_state,
@@ -629,13 +787,44 @@ def _activitysim_postprocess_resolver(
     else:
         required_roles = base_required
         optional_roles = ()
+
+    replan_samp = int(get_setting(settings, "activitysim.replan_hh_samp_size", 0) or 0)
+    is_subsample = int(iteration_index(state) or 0) > 0 and replan_samp > 0
+    prior_demand_role_map = {
+        "prior_households_asim_out": active_sim_state.demand.households,
+        "prior_persons_asim_out": active_sim_state.demand.persons,
+        "prior_tours_asim_out": active_sim_state.demand.tours,
+        "prior_trips_asim_out": active_sim_state.demand.trips,
+    }
+    logical_dests = dict(
+        ActivitysimPostprocessor.declared_expected_inputs(settings, state, workspace)
+    )
+    if is_subsample:
+        prior_dir = Path(workspace.get_asim_output_dir()) / "prior-iter"
+        extra_candidates = dict(active_sim_state.extras)
+        added_prior_roles: list[str] = []
+        for role_name, ref in prior_demand_role_map.items():
+            if ref is not None:
+                extra_candidates[role_name] = ref
+                logical_dests[role_name] = str(prior_dir / f"{role_name}.parquet")
+                added_prior_roles.append(role_name)
+        if added_prior_roles:
+            active_sim_state = SimState(
+                land_use=active_sim_state.land_use,
+                atlas=active_sim_state.atlas,
+                asim_zone=active_sim_state.asim_zone,
+                demand=active_sim_state.demand,
+                network=active_sim_state.network,
+                inexus_outputs=active_sim_state.inexus_outputs,
+                extras=extra_candidates,
+            )
+            optional_roles = tuple(dict.fromkeys((*optional_roles, *added_prior_roles)))
+
     resolved = _native_activitysim_step_inputs(
         step_name="activitysim_postprocess",
         required_roles=required_roles,
         optional_roles=optional_roles,
-        logical_destinations=ActivitysimPostprocessor.declared_expected_inputs(
-            settings, state, workspace
-        ),
+        logical_destinations=logical_dests,
         state=state,
         workspace=workspace,
         sim_state=active_sim_state,
@@ -905,6 +1094,82 @@ def _project_activitysim_preprocess_outputs(
     return projected
 
 
+def _project_asim_align_zones_outputs(
+    outputs: Mapping[str, Any],
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+    step_inputs: StepCallInputs | None = None,
+) -> Dict[str, Path]:
+    del step_inputs
+    declared_outputs = asim_align_zones_output_paths(
+        settings=settings, state=state, workspace=workspace
+    )
+    projected: Dict[str, Path] = {
+        ASIM_LAND_USE_IN: _persisted_output_path(
+            outputs,
+            step_name="asim_align_zones",
+            key=ASIM_LAND_USE_IN,
+            declared_outputs=declared_outputs,
+            workspace=workspace,
+        ),
+        ASIM_MAPPED_JOBS: _persisted_output_path(
+            outputs,
+            step_name="asim_align_zones",
+            key=ASIM_MAPPED_JOBS,
+            declared_outputs=declared_outputs,
+            workspace=workspace,
+        ),
+        ASIM_MAPPED_BLOCKS: _persisted_output_path(
+            outputs,
+            step_name="asim_align_zones",
+            key=ASIM_MAPPED_BLOCKS,
+            declared_outputs=declared_outputs,
+            workspace=workspace,
+        ),
+    }
+    if ASIM_OMX_SKIMS in outputs:
+        projected[ASIM_OMX_SKIMS] = _persisted_output_path(
+            outputs,
+            step_name="asim_align_zones",
+            key=ASIM_OMX_SKIMS,
+            declared_outputs=declared_outputs,
+            workspace=workspace,
+        )
+    return projected
+
+
+def _project_asim_stage_pop_outputs(
+    outputs: Mapping[str, Any],
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+    step_inputs: StepCallInputs | None = None,
+) -> Dict[str, Path]:
+    del step_inputs
+    declared_outputs = asim_stage_pop_output_paths(
+        settings=settings, state=state, workspace=workspace
+    )
+    return {
+        ASIM_HOUSEHOLDS_IN: _persisted_output_path(
+            outputs,
+            step_name="asim_stage_pop",
+            key=ASIM_HOUSEHOLDS_IN,
+            declared_outputs=declared_outputs,
+            workspace=workspace,
+        ),
+        ASIM_PERSONS_IN: _persisted_output_path(
+            outputs,
+            step_name="asim_stage_pop",
+            key=ASIM_PERSONS_IN,
+            declared_outputs=declared_outputs,
+            workspace=workspace,
+        ),
+    }
+
+
 def _project_activitysim_run_outputs(
     outputs: Mapping[str, Any],
     *,
@@ -1098,6 +1363,107 @@ def _activitysim_preprocess_callable(
 
 @define_step(
     model="activitysim",
+    name_template="asim_align_zones__y{year}__phase_{phase}",
+    inputs={USIM_POPULATION_SOURCE_H5: None},
+    optional_input_keys=(FINAL_SKIMS_OMX,),
+    outputs=_native_contract_output_paths(asim_align_zones_output_paths),
+    schema_outputs=[
+        ASIM_LAND_USE_IN,
+        ASIM_MAPPED_JOBS,
+        ASIM_MAPPED_BLOCKS,
+        ASIM_OMX_SKIMS,
+    ],
+    input_binding="paths",
+    tags=["activitysim", "align_zones"],
+    **consist_step_meta(
+        "asim_align_zones", input_contract=_ACTIVITYSIM_PREPROCESS_INPUT_CONTRACT
+    ),
+)
+@require_runtime_kwargs("settings", "state", "workspace")
+def _asim_align_zones_callable(
+    usim_population_source_h5: Path,
+    final_skims_omx: Path | None = None,
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+) -> None:
+    """Run once-per-forecast-year zone alignment, land-use aggregation, and OMX staging."""
+    prepare_omx_skims = not requires_prior_beam_skim_handoff(
+        settings=settings, state=state
+    )
+    if prepare_omx_skims:
+        from pilates.activitysim.admission import (
+            has_initial_skims_admission_policy,
+            preflight_activitysim_initial_skims_admission,
+        )
+        from pilates.utils import consist_runtime as cr
+        from pilates.utils.admission_helpers import (
+            extract_admission_reports,
+            resolve_tracker_report_dir,
+        )
+
+        if has_initial_skims_admission_policy(settings):
+            active_tracker = cr.current_tracker()
+            existing_reports = extract_admission_reports(cr.current_run())
+            report_dir = resolve_tracker_report_dir(
+                active_tracker,
+                fallback=workspace.full_path,
+            )
+            preflight_activitysim_initial_skims_admission(
+                settings=settings,
+                metadata_logger=active_tracker,
+                tracker=active_tracker,
+                workspace_path=Path(workspace.full_path),
+                report_dir=report_dir,
+                existing_admission_reports=existing_reports,
+                explicit_skims_path=(
+                    Path(final_skims_omx) if final_skims_omx is not None else None
+                ),
+            )
+    align_asim_zones(
+        settings=settings,
+        state=state,
+        workspace=workspace,
+        usim_store_path=str(usim_population_source_h5),
+        prepare_omx_skims=prepare_omx_skims,
+        final_skims_omx=final_skims_omx,
+    )
+
+
+@define_step(
+    model="activitysim",
+    name_template="asim_stage_pop__y{year}__i{iteration}__phase_{phase}",
+    inputs={USIM_POPULATION_SOURCE_H5: None, ASIM_MAPPED_BLOCKS: None},
+    outputs=_native_contract_output_paths(asim_stage_pop_output_paths),
+    schema_outputs=[ASIM_HOUSEHOLDS_IN, ASIM_PERSONS_IN],
+    input_binding="paths",
+    tags=["activitysim", "stage_pop"],
+    **consist_step_meta(
+        "asim_stage_pop", input_contract=_ACTIVITYSIM_PREPROCESS_INPUT_CONTRACT
+    ),
+)
+@require_runtime_kwargs("settings", "state", "workspace")
+def _asim_stage_pop_callable(
+    usim_population_source_h5: Path,
+    mapped_blocks: Path,
+    *,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+) -> None:
+    """Stage per-iteration ActivitySim households.csv and persons.csv."""
+    stage_asim_population(
+        settings=settings,
+        state=state,
+        workspace=workspace,
+        usim_store_path=str(usim_population_source_h5),
+        mapped_blocks_path=mapped_blocks,
+    )
+
+
+@define_step(
+    model="activitysim",
     name_template="activitysim_run__y{year}__i{iteration}__phase_{phase}",
     inputs={
         ASIM_LAND_USE_IN: None,
@@ -1253,6 +1619,10 @@ def _activitysim_postprocess_callable(
     usim_population_source_h5: Path | None = None,
     usim_datastore_h5: Path | None = None,
     usim_datastore_base_h5: Path | None = None,
+    prior_households_asim_out: Path | None = None,
+    prior_persons_asim_out: Path | None = None,
+    prior_tours_asim_out: Path | None = None,
+    prior_trips_asim_out: Path | None = None,
     *,
     settings: PilatesConfig,
     state: StepScope,
@@ -1302,6 +1672,17 @@ def _activitysim_postprocess_callable(
         base_input_h5_path=(
             str(usim_datastore_base_h5) if usim_datastore_base_h5 is not None else None
         ),
+        prior_demand_outputs={
+            key: str(path)
+            for key, path in {
+                "households_asim_out": prior_households_asim_out,
+                "persons_asim_out": prior_persons_asim_out,
+                "tours_asim_out": prior_tours_asim_out,
+                "trips_asim_out": prior_trips_asim_out,
+            }.items()
+            if path is not None
+        }
+        or None,
     )
     declared_outputs = activitysim_postprocess_output_paths(
         settings=settings, state=state, workspace=workspace
@@ -1343,6 +1724,28 @@ activitysim_preprocess = StepDefinition(
     project_outputs=_project_activitysim_preprocess_outputs,
     input_contract=_ACTIVITYSIM_PREPROCESS_INPUT_CONTRACT,
     outputs=activitysim_preprocess_output_paths,
+    execution_options=_activitysim_execution_options,
+    cache_options=_metadata_cache_options(),
+    archive_outputs=False,
+)
+asim_align_zones = StepDefinition(
+    name="asim_align_zones",
+    function=_asim_align_zones_callable,
+    resolve_inputs=_asim_align_zones_resolver,
+    project_outputs=_project_asim_align_zones_outputs,
+    input_contract=_ACTIVITYSIM_PREPROCESS_INPUT_CONTRACT,
+    outputs=asim_align_zones_output_paths,
+    execution_options=_activitysim_execution_options,
+    cache_options=_metadata_cache_options(),
+    archive_outputs=True,
+)
+asim_stage_pop = StepDefinition(
+    name="asim_stage_pop",
+    function=_asim_stage_pop_callable,
+    resolve_inputs=_asim_stage_pop_resolver,
+    project_outputs=_project_asim_stage_pop_outputs,
+    input_contract=_ACTIVITYSIM_PREPROCESS_INPUT_CONTRACT,
+    outputs=asim_stage_pop_output_paths,
     execution_options=_activitysim_execution_options,
     cache_options=_metadata_cache_options(),
     archive_outputs=False,

@@ -32,6 +32,8 @@ from pilates.utils.usim_h5 import resolve_usim_population_table_paths
 from pilates.workflows.artifact_keys import (
     ASIM_HOUSEHOLDS_IN,
     ASIM_LAND_USE_IN,
+    ASIM_MAPPED_BLOCKS,
+    ASIM_MAPPED_JOBS,
     ASIM_OMX_SKIMS,
     ASIM_PERSONS_IN,
     ATLAS_VEHICLES2_OUTPUT,
@@ -62,6 +64,7 @@ from pilates.workflows.scope import (
 )
 from pilates.workflows.sim_state import (
     ArtifactRef,
+    AsimZoneState,
     AtlasContinuation,
     DemandState,
     LandUseState,
@@ -71,8 +74,9 @@ from pilates.workflows.sim_state import (
 from pilates.workflows.step_execution import execute_step
 from pilates.workflows.steps import (
     activitysim_postprocess,
-    activitysim_preprocess,
     activitysim_run,
+    asim_align_zones,
+    asim_stage_pop,
     atlas_postprocess,
     atlas_preprocess,
     atlas_run,
@@ -740,6 +744,69 @@ def _activitysim_population_year(state: StepScope) -> int:
     return int(forecast_year)
 
 
+def run_asim_align_zones(
+    *,
+    scenario: ScenarioWithCoupler,
+    settings: PilatesConfig,
+    state: StepScope,
+    workspace: Workspace,
+    sim_state: SimState,
+    year: int,
+    last_synced: dict[str, ArtifactRef] | None = None,
+    plan_recorder: DryRunRecorder | None = None,
+) -> SimState:
+    """Execute once-per-forecast-year ActivitySim zone alignment and land-use prep."""
+    population_year = _activitysim_population_year(state)
+    _stage_banner("ACTIVITYSIM ZONE ALIGNMENT", plan_recorder)
+    logger.info("[asim_align_zones] year=%s", year)
+
+    align_result, _ = execute_step(
+        scenario=scenario,
+        definition=asim_align_zones,
+        settings=settings,
+        state=state,
+        workspace=workspace,
+        stage="supply_demand",
+        year=population_year,
+        iteration=None,
+        phase="align_zones",
+        sim_state=sim_state,
+        plan_recorder=plan_recorder,
+    )
+    land_use_csv = align_result.outputs.get(ASIM_LAND_USE_IN)
+    mapped_jobs = align_result.outputs.get(ASIM_MAPPED_JOBS)
+    mapped_blocks = align_result.outputs.get(ASIM_MAPPED_BLOCKS)
+    skims_omx_in = align_result.outputs.get(
+        ASIM_OMX_SKIMS, sim_state.demand.skims_omx_in
+    )
+    if (
+        land_use_csv is not None
+        and mapped_jobs is not None
+        and mapped_blocks is not None
+    ):
+        asim_zone: AsimZoneState | None = AsimZoneState(
+            land_use_csv=land_use_csv,
+            mapped_jobs=mapped_jobs,
+            mapped_blocks=mapped_blocks,
+            skims_omx_in=skims_omx_in,
+        )
+    else:
+        asim_zone = sim_state.asim_zone
+    sim_state = replace(
+        sim_state,
+        asim_zone=asim_zone,
+        demand=replace(
+            sim_state.demand,
+            land_use_csv=land_use_csv
+            if land_use_csv is not None
+            else sim_state.demand.land_use_csv,
+            skims_omx_in=skims_omx_in,
+        ),
+    )
+    _sync_coupler(scenario, sim_state, last_synced=last_synced)
+    return sim_state
+
+
 def run_activity_demand_phase(
     *,
     scenario: ScenarioWithCoupler,
@@ -752,21 +819,21 @@ def run_activity_demand_phase(
     last_synced: dict[str, ArtifactRef] | None = None,
     plan_recorder: DryRunRecorder | None = None,
 ) -> SimState:
-    """Execute ActivitySim preprocess, run, and postprocess for one iteration."""
+    """Execute ActivitySim population staging, run, and postprocess for one iteration."""
     population_year = _activitysim_population_year(state)
     _stage_banner("ACTIVITY DEMAND MODEL", plan_recorder)
     logger.info("[activity_demand] year=%s iteration=%s", year, iteration)
 
-    prep_result, _ = execute_step(
+    stage_result, _ = execute_step(
         scenario=scenario,
-        definition=activitysim_preprocess,
+        definition=asim_stage_pop,
         settings=settings,
         state=state,
         workspace=workspace,
         stage="supply_demand",
         year=population_year,
         iteration=iteration,
-        phase="preprocess",
+        phase="stage_pop",
         sim_state=sim_state,
         plan_recorder=plan_recorder,
     )
@@ -774,11 +841,21 @@ def run_activity_demand_phase(
         sim_state,
         demand=replace(
             sim_state.demand,
-            land_use_csv=prep_result.outputs.get(ASIM_LAND_USE_IN),
-            households_in=prep_result.outputs.get(ASIM_HOUSEHOLDS_IN),
-            persons_in=prep_result.outputs.get(ASIM_PERSONS_IN),
-            skims_omx_in=prep_result.outputs.get(
-                ASIM_OMX_SKIMS, sim_state.demand.skims_omx_in
+            land_use_csv=(
+                sim_state.asim_zone.land_use_csv
+                if sim_state.asim_zone is not None
+                else sim_state.demand.land_use_csv
+            ),
+            households_in=stage_result.outputs.get(ASIM_HOUSEHOLDS_IN),
+            persons_in=stage_result.outputs.get(ASIM_PERSONS_IN),
+            skims_omx_in=(
+                sim_state.demand.skims_omx_in
+                if sim_state.demand.skims_omx_in is not None
+                else (
+                    sim_state.asim_zone.skims_omx_in
+                    if sim_state.asim_zone is not None
+                    else None
+                )
             ),
         ),
     )
@@ -1144,6 +1221,18 @@ def _run_supply_demand_loop(
             "iterations.",
             configured_iters,
             total_iters,
+        )
+
+    if get_activity_demand_model(settings) is not None:
+        sim_state = run_asim_align_zones(
+            scenario=scenario,
+            settings=settings,
+            state=state,
+            workspace=workspace,
+            sim_state=sim_state,
+            year=year,
+            last_synced=active_last_synced,
+            plan_recorder=active_recorder,
         )
 
     start_it = int(state.iteration or 0)

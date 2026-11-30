@@ -493,6 +493,8 @@ _CONFIG_BUILDERS: Dict[str, _StepConfigBuilder] = {
         default_schema_version="activitysim_v1",
         step_schema_versions={
             "activitysim_preprocess": "activitysim_preprocess_v1",
+            "asim_align_zones": "asim_align_zones_v1",
+            "asim_stage_pop": "asim_stage_pop_v1",
             "activitysim_run": "activitysim_run_v1",
             "activitysim_postprocess": "activitysim_postprocess_v1",
         },

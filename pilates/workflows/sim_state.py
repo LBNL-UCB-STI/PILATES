@@ -11,6 +11,8 @@ from consist import Artifact
 from pilates.workflows.artifact_keys import (
     ASIM_HOUSEHOLDS_IN,
     ASIM_LAND_USE_IN,
+    ASIM_MAPPED_BLOCKS,
+    ASIM_MAPPED_JOBS,
     ASIM_OMX_SKIMS,
     ASIM_PERSONS_IN,
     ATLAS_VEHICLES2_OUTPUT,
@@ -65,6 +67,16 @@ class AtlasState:
 
 
 @dataclass(frozen=True, slots=True)
+class AsimZoneState:
+    """Prepared ONCE per outer forecast year by ``asim_align_zones`` (``archive_outputs=True``)."""
+
+    land_use_csv: ArtifactRef
+    mapped_jobs: ArtifactRef
+    mapped_blocks: ArtifactRef
+    skims_omx_in: ArtifactRef | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DemandState:
     """ActivitySim (or equivalent demand model) iteration inputs and outputs."""
 
@@ -102,6 +114,7 @@ class SimState:
 
     land_use: LandUseState = field(default_factory=LandUseState)
     atlas: AtlasState = field(default_factory=AtlasState)
+    asim_zone: AsimZoneState | None = None
     demand: DemandState = field(default_factory=DemandState)
     network: NetworkState = field(default_factory=NetworkState)
     inexus_outputs: ArtifactRef | None = None
@@ -134,6 +147,13 @@ class SimState:
                 roles[f"atlas_continuation_{self.atlas.continuation.year}"] = (
                     self.atlas.continuation.rdata_bundle
                 )
+
+        if self.asim_zone is not None:
+            roles[ASIM_LAND_USE_IN] = self.asim_zone.land_use_csv
+            roles[ASIM_MAPPED_JOBS] = self.asim_zone.mapped_jobs
+            roles[ASIM_MAPPED_BLOCKS] = self.asim_zone.mapped_blocks
+            if self.asim_zone.skims_omx_in is not None:
+                roles[ASIM_OMX_SKIMS] = self.asim_zone.skims_omx_in
 
         if self.demand.land_use_csv is not None:
             roles[ASIM_LAND_USE_IN] = self.demand.land_use_csv
