@@ -344,12 +344,16 @@ def _stage_omx_skims(
     final_skims_omx: Optional[Union[str, Path]] = None,
 ) -> Path:
     """Stage ``skims.omx`` into ActivitySim's mutable data directory."""
-    skims_fname = get_setting(settings, "beam.omx_skims_name", "skims.omx")
+    skims_fname = get_setting(settings, "shared.skims.fname") or get_setting(
+        settings, "beam.omx_skims_name", "skims.omx"
+    )
     if final_skims_omx is not None:
         path_to_beam_skims = str(final_skims_omx)
     else:
         path_to_beam_skims = os.path.join(
-            workspace.get_beam_exchange_dir(), skims_fname
+            workspace.get_beam_mutable_data_dir(),
+            settings.run.region,
+            skims_fname,
         )
 
     if not os.path.exists(path_to_beam_skims):

@@ -34,8 +34,11 @@ from pilates.workflows.sim_state import AsimZoneState, SimState
 from pilates.workflows.steps import asim_align_zones, asim_stage_pop
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SEATTLE_CFG = (
-    REPO_ROOT / "scenarios" / "seattle" / "settings-seattle-consist-local.yaml"
+SFBAY_CFG = (
+    REPO_ROOT
+    / "scenarios"
+    / "sfbay"
+    / "settings-sfbay-consist-usim-atlas-2050-fc07.yaml"
 )
 
 
@@ -118,7 +121,7 @@ def test_asim_align_zones_and_stage_pop_split_flags_and_cadence(tmp_path: Path) 
     assert asim_align_zones.archive_outputs is True
     assert asim_stage_pop.archive_outputs is False
 
-    settings = load_config(SEATTLE_CFG)
+    settings = load_config(SFBAY_CFG)
     settings.run.models.land_use = None
     settings.run.models.vehicle_ownership = None
     settings.run.models.activity_demand = "activitysim"

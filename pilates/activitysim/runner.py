@@ -913,7 +913,9 @@ class ActivitysimRunner(GenericRunner):
     ):
         formattable_asim_cmd = settings.activitysim.command_template
         if not household_sample_size:
-            replan_samp = int(settings.activitysim.replan_hh_samp_size or 0)
+            replan_samp = int(
+                get_setting(settings, "activitysim.replan_hh_samp_size", 0) or 0
+            )
             if iteration is not None and int(iteration) > 0 and replan_samp > 0:
                 household_sample_size = replan_samp
             else:
@@ -1251,7 +1253,9 @@ class ActivitysimRunner(GenericRunner):
 
         iteration = int(self.state.current_inner_iter or 0)
         year = int(self.state.current_year or 0)
-        replan_samp = int(settings.activitysim.replan_hh_samp_size or 0)
+        replan_samp = int(
+            get_setting(settings, "activitysim.replan_hh_samp_size", 0) or 0
+        )
         if replan_samp > 0:
             base_seed = int(get_setting(settings, "activitysim.random_seed", 0) or 0)
             if iteration > 0:

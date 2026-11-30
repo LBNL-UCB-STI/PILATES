@@ -494,6 +494,12 @@ def golden_stub_env(tmp_path, monkeypatch):
     households_path = asim_dir / "households.csv"
     persons_path = asim_dir / "persons.csv"
     omx_path = asim_dir / "skims.omx"
+    pd.DataFrame({"job_id": [1, 2], "TAZ": [1, 2]}).to_parquet(
+        asim_dir / "mapped_jobs.parquet", index=False
+    )
+    pd.DataFrame({"block_id": [1001, 1002], "TAZ": [1, 2]}).to_parquet(
+        asim_dir / "mapped_blocks.parquet", index=False
+    )
     _write_csv(
         land_use_path,
         pd.DataFrame(
@@ -933,6 +939,90 @@ def golden_stub_env(tmp_path, monkeypatch):
         activitysim_steps,
         "ActivitysimPostprocessor",
         _PatchedActivitysimPostprocessor,
+    )
+
+    def _stub_align_asim_zones(**_kwargs):
+        ws = _kwargs.get("workspace") or workspace
+        target_asim_dir = Path(ws.get_asim_mutable_data_dir())
+        target_asim_dir.mkdir(parents=True, exist_ok=True)
+        _write_csv(
+            target_asim_dir / "land_use.csv",
+            pd.DataFrame(
+                {
+                    "TAZ": [1, 2],
+                    "TOTPOP": [120, 80],
+                    "TOTHH": [1, 1],
+                    "TOTEMP": [40, 35],
+                    "COUNTY": [1, 1],
+                    "area_type": [2, 3],
+                }
+            ),
+        )
+        pd.DataFrame({"job_id": [1, 2], "TAZ": [1, 2]}).to_parquet(
+            target_asim_dir / "mapped_jobs.parquet", index=False
+        )
+        pd.DataFrame({"block_id": [1001, 1002], "TAZ": [1, 2]}).to_parquet(
+            target_asim_dir / "mapped_blocks.parquet", index=False
+        )
+        if _kwargs.get("prepare_omx_skims", True):
+            _write_file(target_asim_dir / "skims.omx", "stub-omx")
+        return record_builder(
+            "activitysim",
+            "align_zones",
+            state=_kwargs.get("state"),
+            workspace=ws,
+        )
+
+    def _stub_stage_asim_population(**_kwargs):
+        ws = _kwargs.get("workspace") or workspace
+        target_asim_dir = Path(ws.get_asim_mutable_data_dir())
+        target_asim_dir.mkdir(parents=True, exist_ok=True)
+        _write_csv(
+            target_asim_dir / "households.csv",
+            pd.DataFrame(
+                {
+                    "household_id": [1, 2],
+                    "block_id": [1001, 1002],
+                    "income": [100000.0, 70000.0],
+                    "persons": [2, 1],
+                    "cars": [1, 2],
+                    "TAZ": [1, 2],
+                    "HHT": [4, 1],
+                }
+            ),
+        )
+        _write_csv(
+            target_asim_dir / "persons.csv",
+            pd.DataFrame(
+                {
+                    "person_id": [11, 12, 21],
+                    "household_id": [1, 1, 2],
+                    "age": [40, 35, 17],
+                    "sex": [1, 2, 1],
+                    "worker": [1, 1, 0],
+                    "student": [0, 0, 1],
+                    "member_id": [1, 2, 1],
+                    "TAZ": [1, 1, 2],
+                    "workplace_taz": [2, 2, -1],
+                    "school_taz": [-1, -1, 2],
+                    "ptype": [1, 1, 6],
+                    "pemploy": [1, 1, 4],
+                    "pstudent": [3, 3, 1],
+                    "home_x": [0.0, 0.1, 1.0],
+                    "home_y": [0.0, 0.2, 1.1],
+                }
+            ),
+        )
+        return record_builder(
+            "activitysim",
+            "stage_pop",
+            state=_kwargs.get("state"),
+            workspace=ws,
+        )
+
+    monkeypatch.setattr(activitysim_steps, "align_asim_zones", _stub_align_asim_zones)
+    monkeypatch.setattr(
+        activitysim_steps, "stage_asim_population", _stub_stage_asim_population
     )
 
     tracker = consist.Tracker(
