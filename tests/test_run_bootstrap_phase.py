@@ -1053,7 +1053,6 @@ def test_prepare_run_context_resolves_storage_tracker_and_state_paths(
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(run_module, "_resolve_cache_epoch", lambda _settings: 7)
-    monkeypatch.setattr(run_module, "_get_consist_schemas", lambda: None)
     monkeypatch.setattr(run_module.cr, "create_tracker", _create_tracker)
     monkeypatch.setattr(
         run_module,
@@ -1139,7 +1138,6 @@ def test_main_logs_restart_instructions_on_failure(tmp_path, monkeypatch, caplog
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(run_module, "_resolve_cache_epoch", lambda _settings: 1)
-    monkeypatch.setattr(run_module, "_get_consist_schemas", lambda: None)
     monkeypatch.setattr(
         run_module.cr, "create_tracker", lambda **_kwargs: TraceCapableTrackerStub()
     )
@@ -1257,7 +1255,6 @@ def test_main_enables_external_paths_for_archive_to_local_tracker_topology(
     monkeypatch.setattr(
         run_module, "_resolve_cache_epoch", lambda _settings: "test-epoch"
     )
-    monkeypatch.setattr(run_module, "_get_consist_schemas", lambda: None)
     monkeypatch.setattr(run_module.cr, "create_tracker", _capture_create_tracker)
     monkeypatch.setattr(
         run_module,
@@ -1691,6 +1688,7 @@ def _prepared_outer_admission_run(
         seed=None,
         cache_epoch=1,
         is_restart_run=is_restart_run,
+        expected_prefix_steps=1 if is_restart_run else 0,
         archive_run_dir=str(tmp_path / "archive-run"),
         local_run_dir=str(tmp_path / "local-run"),
         local_consist_db_path=None,

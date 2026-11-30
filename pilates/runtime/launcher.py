@@ -117,6 +117,7 @@ class PreparedRunContext:
     archive_consist_db_path: Optional[str]
     run_notifier: Optional[ConsistRunNotifier]
     run_publisher: Optional[ConsistRunPublisher]
+    expected_prefix_steps: int = 0
 
 
 def query_expected_prefix_steps(tracker: Optional[Tracker], scenario_name: str) -> int:
@@ -422,6 +423,7 @@ def _prepare_run_context(
         archive_consist_db_path=archive_consist_db_path,
         run_notifier=run_notifier,
         run_publisher=run_publisher,
+        expected_prefix_steps=expected_prefix_steps,
     )
 
 
@@ -546,7 +548,7 @@ def main(
         ) as scenario:
             # ponytail: bootstrap_initialization is retired; admit initial inputs
             # directly on fresh start or restart at the initial workflow boundary.
-            if not is_restart_run or workspace.expected_prefix_steps == 0:
+            if not is_restart_run or prepared.expected_prefix_steps == 0:
                 preflight_bootstrap_urbansim_datastore_admission(
                     settings=settings,
                     metadata_logger=tracker,
