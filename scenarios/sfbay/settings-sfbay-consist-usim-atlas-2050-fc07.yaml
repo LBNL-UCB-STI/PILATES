@@ -1,10 +1,10 @@
 # PILATES Configuration File (Inherited Format)
-# SFBay Consist UrbanSim + ATLAS Baseline + ActivitySim + BEAM (FC07-atlas, 2017-2050)
+# SFBay Consist UrbanSim + ATLAS Baseline + ActivitySim + BEAM (FC07-atlas, 2017-2051)
 
 base: settings-sfbay-consist-usim-hpc.yaml
 
 run:
-  end_year: 2050
+  end_year: 2051
   output_run_name: consist-sfbay-usim-atlas-2050-fc07
   land_use_freq: 1
   travel_model_freq: 6

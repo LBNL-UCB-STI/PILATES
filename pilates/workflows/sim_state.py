@@ -43,13 +43,24 @@ class LandUseState:
 
 
 @dataclass(frozen=True, slots=True)
+class AtlasContinuation:
+    """Explicit ATLAS sub-year continuation handoff bound through Consist."""
+
+    year: int
+    households_csv: (
+        ArtifactRef  # atlas_households_csv emitted by atlas_preprocess(year)
+    )
+    rdata_bundle: ArtifactRef  # atlas_continuation_<year> emitted by atlas_run(year)
+
+
+@dataclass(frozen=True, slots=True)
 class AtlasState:
     """ATLAS vehicle-ownership outputs and continuation artifacts."""
 
     vehicles: ArtifactRef | None = None
     households_with_cars: ArtifactRef | None = None
     hh_cars: ArtifactRef | None = None
-    rdata_bundle: ArtifactRef | None = None
+    continuation: AtlasContinuation | None = None
     last_simulated_year: int | None = None
 
 
@@ -119,8 +130,10 @@ class SimState:
                 roles[f"vehicles_{yr}"] = self.atlas.vehicles
             if self.atlas.households_with_cars is not None:
                 roles[f"householdv_{yr}"] = self.atlas.households_with_cars
-            if self.atlas.rdata_bundle is not None:
-                roles[f"atlas_continuation_{yr}"] = self.atlas.rdata_bundle
+            if self.atlas.continuation is not None:
+                roles[f"atlas_continuation_{self.atlas.continuation.year}"] = (
+                    self.atlas.continuation.rdata_bundle
+                )
 
         if self.demand.land_use_csv is not None:
             roles[ASIM_LAND_USE_IN] = self.demand.land_use_csv

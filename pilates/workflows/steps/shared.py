@@ -36,7 +36,7 @@ from pilates.workflows.contracts import StepCallInputs, require_output
 from pilates.workflows.outputs_base import ValidationContext
 from pilates.workflows.sim_state import ArtifactRef
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 
 
 def _persisted_output_path(
@@ -102,7 +102,7 @@ _path_from_output = _persisted_output_path
 def _validation_context(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_name: str,
 ) -> ValidationContext:

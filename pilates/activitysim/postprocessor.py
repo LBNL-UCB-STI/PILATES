@@ -25,10 +25,10 @@ from pilates.activitysim.runner import (
     asim_staged_input_paths,
 )
 from pilates.workflows.artifact_keys import USIM_DATASTORE_H5, ZARR_SKIMS
+from pilates.utils.io import is_land_use_enabled
 from pilates.utils.settings_helper import get as get_setting
-from pilates.workflows.state_helpers import resolve_forecast_year
+from pilates.workflows.scope import StepScope, resolve_forecast_year
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +209,7 @@ def restore_atlas_household_cars(
 
 def _activitysim_iteration_output_paths(
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> Dict[str, str]:
     year = getattr(state, "year", getattr(state, "current_year", None))
@@ -228,7 +228,7 @@ def _activitysim_iteration_output_paths(
 
 
 def _activitysim_archived_input_paths(
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> Dict[str, str]:
     year = getattr(state, "forecast_year", None)
@@ -254,7 +254,7 @@ def _activitysim_archived_input_paths(
 def _next_iter_usim_input_store_path(
     settings: PilatesConfig,
     workspace: Workspace,
-    state: WorkflowState,
+    state: StepScope,
 ) -> Optional[str]:
     """Path of the canonical USIM input store that the asim postprocess writes
     the merged next-iteration input to.
@@ -275,7 +275,7 @@ def _next_iter_usim_input_store_path(
 def _load_asim_outputs(
     settings,
     workspace: Workspace,
-    state: WorkflowState,
+    state: StepScope,
     fallback_dir: Optional[str] = None,
     raw_outputs: Optional[ActivitySimRunOutputs] = None,
 ):
@@ -424,7 +424,7 @@ def _detect_h5_prefix(
 
 def _prepare_updated_tables(
     settings,
-    state: WorkflowState,
+    state: StepScope,
     asim_output_dict,
     tables_updated_by_asim,
     population_source_store_path: str,
@@ -717,7 +717,7 @@ def _prepare_updated_tables(
 
 def create_usim_input_data(
     settings,
-    state: WorkflowState,
+    state: StepScope,
     asim_output_dict,
     tables_updated_by_asim,
     asim_source_paths: list,
@@ -1055,7 +1055,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
 
     @staticmethod
     def declared_expected_inputs(
-        settings: PilatesConfig, state: "WorkflowState", workspace: Workspace
+        settings: PilatesConfig, state: "StepScope", workspace: Workspace
     ) -> Dict[str, Any]:
         """
         Declare the input paths/artifacts this postprocessor expects without
@@ -1072,7 +1072,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 
@@ -1202,7 +1202,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         current_input_h5_path: Optional[str],
         base_input_h5_path: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str]]:
-        if not self.state.is_enabled(WorkflowState.Stage.land_use):
+        if not is_land_use_enabled(settings):
             return None, None
         if not population_source_h5_path:
             raise ValueError(
@@ -1346,7 +1346,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         forecast_year = resolve_forecast_year(self.state)
         if forecast_year is None:
             raise RuntimeError(
-                "WorkflowState.forecast_year must be set before ActivitySim postprocess."
+                "StepScope.forecast_year must be set before ActivitySim postprocess."
             )
         replanning_iteration_number = self.state.current_inner_iter
         logger.info(

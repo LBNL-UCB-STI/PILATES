@@ -47,7 +47,7 @@ from pilates.workflows.artifact_keys import (
     USIM_POPULATION_JOBS_TABLE,
     USIM_POPULATION_PERSONS_TABLE,
 )
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 from pilates.workspace import Workspace
 
 logger = logging.getLogger(__name__)
@@ -1756,7 +1756,7 @@ def _create_offset(
 
 def create_skims_from_beam(
     settings: PilatesConfig,
-    state: "WorkflowState",
+    state: "StepScope",
     workspace: "Workspace",
     output_dir: Optional[str] = None,
     overwrite: bool = False,
@@ -1985,7 +1985,7 @@ class ActivitysimPreprocessor(GenericPreprocessor):
 
     @staticmethod
     def declared_expected_inputs(
-        settings: PilatesConfig, state: "WorkflowState", workspace: "Workspace"
+        settings: PilatesConfig, state: "StepScope", workspace: "Workspace"
     ) -> Dict[str, Union[str, None]]:
         """
         Declare the input paths/artifacts this preprocessor expects without disk checks.
@@ -2029,7 +2029,7 @@ class ActivitysimPreprocessor(GenericPreprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 
@@ -2958,7 +2958,7 @@ def _update_persons_table(
     blocks: pd.DataFrame,
     asim_zone_id_col: str = "TAZ",
     settings: Optional[PilatesConfig] = None,
-    state: Optional["WorkflowState"] = None,
+    state: Optional["StepScope"] = None,
 ) -> pd.DataFrame:
     """
     Updates person attributes and assigns zones for ActivitySim processing.
@@ -3815,7 +3815,7 @@ def _create_land_use_table(
 
 def create_asim_data_from_h5(
     settings: PilatesConfig,
-    state: "WorkflowState",
+    state: "StepScope",
     workspace: "Workspace",
     usim_store_path: str,
     resolved_h5_table_paths: Optional[Dict[str, str]] = None,

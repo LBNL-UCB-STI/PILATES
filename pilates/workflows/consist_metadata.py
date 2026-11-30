@@ -1013,7 +1013,10 @@ def consist_step_meta(
                 atlas_subyear = current_year(state)
                 if atlas_subyear is not None:
                     atlas_runtime_identity["atlas_subyear"] = atlas_subyear
-                main_forecast_year = vars(state).get("main_forecast_year")
+                try:
+                    main_forecast_year = state.main_forecast_year
+                except AttributeError:
+                    main_forecast_year = None
                 if main_forecast_year is not None:
                     atlas_runtime_identity["main_forecast_year"] = main_forecast_year
             if atlas_runtime_identity:

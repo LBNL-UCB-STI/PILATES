@@ -20,8 +20,7 @@ from typing import (
 if TYPE_CHECKING:
     from pilates.config import PilatesConfig
     from pilates.workspace import Workspace
-    from pilates.workflows.orchestrator import AtlasSubState
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
 
 StepOutputsT = TypeVar("StepOutputsT")
 logger = logging.getLogger(__name__)
@@ -69,7 +68,7 @@ class ValidationContext:
     """
 
     settings: Optional["PilatesConfig"] = None
-    state: Optional["WorkflowState | AtlasSubState"] = None
+    state: Optional["StepScope | Any"] = None
     workspace: Optional["Workspace"] = None
     step_name: Optional[str] = None
     upstream_outputs: Mapping[str, Any] = field(default_factory=dict)

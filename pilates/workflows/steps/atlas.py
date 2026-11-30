@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 import shutil
-from typing import Any, Dict, Mapping, Sequence
+from typing import Any, Dict, Mapping
 
 from consist import (
     ExecutionOptions,
     OutputSet,
-    Tracker,
     define_step,
 )
 
@@ -23,10 +21,7 @@ from pilates.atlas.preprocessor import AtlasPreprocessor
 from pilates.atlas.runner import AtlasLaunchContext, AtlasRunner
 from pilates.config.models import PilatesConfig
 from pilates.urbansim.postprocessor import get_usim_datastore_fname
-from pilates.utils import consist_runtime as cr
-from pilates.utils.archive_paths import resolve_archive_run_dir
 from pilates.utils.consist_runtime import require_runtime_kwargs
-from pilates.utils.coupler_helpers import artifact_to_path
 from pilates.utils.io import get_land_use_model
 from pilates.utils.settings_helper import get as get_setting
 from pilates.utils.state_access import is_start_year
@@ -44,10 +39,9 @@ from pilates.workflows.contracts import (
     StepCallInputs,
     StepDefinition,
 )
+from pilates.workflows.scope import StepScope, requires_prior_beam_skim_handoff
 from pilates.workflows.sim_state import ArtifactRef, SimState
-from pilates.workflows.state_helpers import requires_prior_beam_skim_handoff
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
 
 from .shared import (
     _build_step_call_inputs,
@@ -88,7 +82,7 @@ def _atlas_run_execution_options(
 def _atlas_preprocess_native_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
@@ -128,7 +122,7 @@ def _atlas_prepared_input_paths_for_year(
 def _atlas_preprocess_prepared_input_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> Mapping[str, Path]:
     """Project the known prepared CSV members from the declared year root."""
@@ -143,7 +137,7 @@ def _atlas_preprocess_prepared_input_paths(
 def _atlas_run_native_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
@@ -159,7 +153,7 @@ def _atlas_run_native_output_paths(
 def _atlas_run_output_sets(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Mapping[str, OutputSet]:
@@ -180,7 +174,7 @@ def _atlas_run_output_sets(
 def _atlas_postprocess_native_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
@@ -210,89 +204,13 @@ def _atlas_postprocess_native_output_paths(
     return outputs
 
 
-def _prefer_base_datastore_key(
-    *,
-    state: WorkflowState,
-    land_use_enabled: bool,
-    use_base_datastore: bool,
-) -> bool:
-    if not use_base_datastore:
-        return False
-    if not land_use_enabled:
-        return True
-    try:
-        start_year = state.start_year
-        year = state.year if state.year is not None else state.forecast_year
-    except AttributeError:
-        return True
-    if start_year is not None and year is not None and int(year) == int(start_year):
-        return True
-    try:
-        main_forecast_year = state.main_forecast_year
-    except AttributeError:
-        main_forecast_year = None
-    try:
-        atlas_interval_start_year = state.atlas_interval_start_year
-    except AttributeError:
-        atlas_interval_start_year = None
-    if (
-        year is not None
-        and main_forecast_year is not None
-        and int(year) < int(main_forecast_year)
-        and (
-            atlas_interval_start_year is None
-            or int(year) != int(atlas_interval_start_year)
-        )
-    ):
-        return True
-    return False
-
-
-def _select_atlas_datastore_from_sim_state(
-    *,
-    sim_state: SimState,
-    use_base_datastore: bool,
-    prefer_base_key: bool = True,
-    expected_filename: str,
-) -> ArtifactRef | None:
-    if use_base_datastore:
-        candidates = (
-            (sim_state.land_use.prior_h5, sim_state.land_use.current_h5)
-            if prefer_base_key
-            else (sim_state.land_use.current_h5, sim_state.land_use.prior_h5)
-        )
-    else:
-        forecast_candidate = sim_state.land_use.forecast_output
-        current_candidate = sim_state.land_use.current_h5
-        current_name = os.path.basename(artifact_to_path(current_candidate) or "")
-        if forecast_candidate is not None and current_name != expected_filename:
-            return forecast_candidate
-        pop_candidate = sim_state.land_use.population_source
-        pop_name = os.path.basename(artifact_to_path(pop_candidate) or "")
-        expected_stem = Path(expected_filename).stem
-        if (
-            pop_candidate is not None
-            and pop_name.startswith(expected_stem)
-            and current_name != expected_filename
-        ):
-            return pop_candidate
-        candidates = (
-            sim_state.land_use.current_h5,
-            sim_state.land_use.forecast_output,
-            sim_state.land_use.prior_h5,
-        )
-    for candidate in candidates:
-        if candidate is not None:
-            return candidate
-    return sim_state.land_use.current_h5
-
-
 def _resolve_atlas_datastore_target(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState,
+    for_postprocess: bool = False,
 ) -> tuple[bool, Path, ArtifactRef | None]:
     land_use_enabled = bool(
         get_setting(
@@ -303,45 +221,60 @@ def _resolve_atlas_datastore_target(
         )
     )
     use_base_datastore = is_start_year(state, settings) or not land_use_enabled
-    prefer_base_key = _prefer_base_datastore_key(
-        state=state,
-        land_use_enabled=land_use_enabled,
-        use_base_datastore=use_base_datastore,
-    )
-    usim_input_fname = get_usim_datastore_fname(
-        settings,
-        io="input" if (use_base_datastore and prefer_base_key) else "output",
-        year=state.forecast_year,
-    )
-    selected_datastore = _select_atlas_datastore_from_sim_state(
-        sim_state=sim_state,
-        use_base_datastore=use_base_datastore,
-        prefer_base_key=prefer_base_key,
-        expected_filename=usim_input_fname,
-    )
     mutable_dir = Path(workspace.get_usim_mutable_data_dir())
-    if use_base_datastore and prefer_base_key:
-        selected_name = os.path.basename(artifact_to_path(selected_datastore) or "")
-        try:
-            main_forecast_year = state.main_forecast_year
-        except AttributeError:
-            main_forecast_year = None
-        if selected_name.startswith("input_data_for_") and selected_name.endswith(
-            "_outputs.h5"
-        ):
-            datastore_dest = mutable_dir / selected_name
-        elif (
-            land_use_enabled
-            and main_forecast_year is not None
-            and state.forecast_year is not None
-            and int(state.forecast_year) < int(main_forecast_year)
-        ):
-            datastore_dest = (
-                mutable_dir / f"input_data_for_{int(main_forecast_year)}_outputs.h5"
-            )
-        else:
-            datastore_dest = mutable_dir / usim_input_fname
+    if use_base_datastore:
+        selected_datastore = (
+            sim_state.land_use.current_h5 or sim_state.land_use.prior_h5
+        )
+        usim_input_fname = get_usim_datastore_fname(
+            settings,
+            io="input",
+            year=state.forecast_year,
+        )
+        datastore_dest = mutable_dir / usim_input_fname
+        return True, datastore_dest, selected_datastore
+
+    try:
+        main_forecast_year = state.main_forecast_year
+    except AttributeError:
+        main_forecast_year = None
+
+    if not for_postprocess:
+        selected_datastore = (
+            sim_state.land_use.forecast_output
+            or sim_state.land_use.current_h5
+            or sim_state.land_use.merged_h5
+            or sim_state.land_use.prior_h5
+        )
+        target_year = (
+            int(main_forecast_year)
+            if main_forecast_year is not None
+            else int(state.forecast_year)
+        )
+        datastore_dest = mutable_dir / get_usim_datastore_fname(
+            settings,
+            io="output",
+            year=target_year,
+        )
+    elif main_forecast_year is not None and int(state.forecast_year) < int(
+        main_forecast_year
+    ):
+        selected_datastore = (
+            sim_state.land_use.forecast_output
+            or sim_state.land_use.current_h5
+            or sim_state.land_use.prior_h5
+        )
+        datastore_dest = mutable_dir / get_usim_datastore_fname(
+            settings,
+            io="output",
+            year=state.forecast_year,
+        )
     else:
+        selected_datastore = (
+            sim_state.land_use.merged_h5
+            or sim_state.land_use.current_h5
+            or sim_state.land_use.forecast_output
+        )
         datastore_dest = Path(
             _urbansim_run_native_output_paths(
                 settings=settings,
@@ -349,13 +282,13 @@ def _resolve_atlas_datastore_target(
                 workspace=workspace,
             )[USIM_DATASTORE_H5]
         )
-    return use_base_datastore, datastore_dest, selected_datastore
+    return False, datastore_dest, selected_datastore
 
 
 def _resolve_atlas_preprocess_inputs(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     **_: Any,
@@ -392,7 +325,7 @@ def _resolve_atlas_preprocess_inputs(
 def _resolve_atlas_run_inputs(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     prior_outputs: Mapping[str, ArtifactRef] | None = None,
@@ -412,15 +345,42 @@ def _resolve_atlas_run_inputs(
         )
         for key in prepared_inputs
     }
+    logical_destinations = dict(prepared_inputs)
+    required_roles = list(prepared_inputs)
+    optional_roles: list[str] = []
+
+    if not is_start_year(state, settings):
+        continuation = active_sim_state.atlas.continuation
+        step_years = int(get_setting(settings, "atlas.step_years", 2) or 2)
+        prev_year = int(state.forecast_year) - step_years
+        if continuation is None:
+            raise RuntimeError(
+                f"ATLAS run for year {state.forecast_year} requires "
+                f"SimState.atlas.continuation from year {prev_year}."
+            )
+        if continuation.year != prev_year:
+            raise RuntimeError(
+                f"ATLAS continuation year mismatch for year {state.forecast_year}: "
+                f"expected {prev_year}, got {continuation.year}."
+            )
+        prev_dir = Path(workspace.get_atlas_mutable_input_dir()) / f"year{prev_year}"
+        candidates["prior_atlas_households_csv"] = continuation.households_csv
+        candidates["prior_atlas_rdata_bundle"] = continuation.rdata_bundle
+        logical_destinations["prior_atlas_households_csv"] = prev_dir / "households.csv"
+        logical_destinations["prior_atlas_rdata_bundle"] = prev_dir
+        required_roles.extend(
+            ("prior_atlas_households_csv", "prior_atlas_rdata_bundle")
+        )
+
     launch_context = AtlasLaunchContext(
         input_root=Path(workspace.get_atlas_mutable_input_dir()),
         output_root=Path(workspace.get_atlas_output_dir()),
     )
     return _build_step_call_inputs(
         candidates=candidates,
-        required_roles=tuple(prepared_inputs),
-        optional_roles=(),
-        logical_destinations=prepared_inputs,
+        required_roles=tuple(required_roles),
+        optional_roles=tuple(optional_roles),
+        logical_destinations=logical_destinations,
         metadata={"atlas_launch_context": launch_context},
     )
 
@@ -428,7 +388,7 @@ def _resolve_atlas_run_inputs(
 def _resolve_atlas_postprocess_inputs(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     **_: Any,
@@ -440,6 +400,7 @@ def _resolve_atlas_postprocess_inputs(
         state=state,
         workspace=workspace,
         sim_state=active_sim_state,
+        for_postprocess=True,
     )
     semantic_roles = {
         _ATLAS_HOUSEHOLDV_CSV_INPUT: f"householdv_{forecast_year}",
@@ -510,7 +471,7 @@ def _native_atlas_preprocess(
     final_skims_omx: Path | None = None,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> None:
     AtlasPreprocessor("atlas", state).preprocess(
@@ -524,320 +485,48 @@ def _native_atlas_preprocess(
     )
 
 
-def _recover_prior_atlas_subyear_files(
-    *,
-    workspace: Workspace,
-    state: WorkflowState | None,
-    tracker: Tracker | None,
-    prior_year: int,
-    target_dir: Path,
-    expected_files: Sequence[str],
-    run_id: str | None = None,
-) -> list[str]:
-    """Recover missing prior-subyear files from resolved tracker outputs or archive locations.
-
-    Returns the list of filenames that are still missing after all recovery attempts.
-    """
-    missing = [f for f in expected_files if not (target_dir / f).is_file()]
-    if not missing:
-        return []
-
-    target_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Attempt recovery from tracker resolved output paths
-    if tracker is not None and run_id is not None:
-        try:
-            resolved_runs = tracker.resolve_run_output_paths(
-                [str(run_id)], existing_only=True
-            )
-            resolved_outputs = resolved_runs.get(str(run_id), {})
-            for fname in list(missing):
-                for src_path in resolved_outputs.values():
-                    candidate = (
-                        src_path
-                        if src_path.name == fname
-                        else (src_path / fname if src_path.is_dir() else None)
-                    )
-                    if candidate is not None and candidate.is_file():
-                        shutil.copy2(candidate, target_dir / fname)
-                        missing.remove(fname)
-                        break
-        except Exception as exc:
-            logger.debug(
-                "Failed resolving run output paths for run %s: %s", run_id, exc
-            )
-
-    if not missing:
-        return []
-
-    # 2. Inspect candidate archive roots
-    candidate_roots: list[Path] = []
-    archive_dir = resolve_archive_run_dir(workspace=workspace, state=state)
-    if archive_dir is not None and archive_dir.is_dir():
-        candidate_roots.append(archive_dir)
-
-    ws_archive = resolve_archive_run_dir(workspace=workspace)
-    if (
-        ws_archive is not None
-        and ws_archive.is_dir()
-        and ws_archive not in candidate_roots
-    ):
-        candidate_roots.append(ws_archive)
-
-    if isinstance(tracker, Tracker) and tracker.run_dir is not None:
-        tr_run_dir = Path(tracker.run_dir).expanduser().resolve()
-        if tr_run_dir.is_dir() and tr_run_dir not in candidate_roots:
-            candidate_roots.append(tr_run_dir)
-
-    try:
-        atlas_rel_folder = (
-            Path(workspace.get_atlas_mutable_input_dir())
-            .resolve()
-            .relative_to(Path(workspace.full_path).resolve())
-        )
-    except Exception:
-        atlas_rel_folder = Path("atlas/atlas_input")
-
-    for root in candidate_roots:
-        if not missing:
-            break
-
-        # Check direct path under archived atlas input directory
-        for rel_dir in dict.fromkeys([atlas_rel_folder, Path("atlas/atlas_input")]):
-            archived_year_dir = root / rel_dir / f"year{prior_year}"
-            if archived_year_dir.is_dir():
-                for fname in list(missing):
-                    candidate_file = archived_year_dir / fname
-                    if candidate_file.is_file():
-                        shutil.copy2(candidate_file, target_dir / fname)
-                        missing.remove(fname)
-
-        if not missing:
-            break
-
-        # Check consist-recovery scopes
-        recovery_root = root / "consist-recovery"
-        if recovery_root.is_dir():
-            for scope_dir in sorted(recovery_root.glob(f"*atlas*y{prior_year}*")):
-                if not scope_dir.is_dir():
-                    continue
-                for fname in list(missing):
-                    candidates = (
-                        scope_dir / fname,
-                        scope_dir / f"atlas_continuation_{prior_year}" / fname,
-                        scope_dir / f"year{prior_year}" / fname,
-                        scope_dir / atlas_rel_folder / f"year{prior_year}" / fname,
-                        scope_dir
-                        / "atlas"
-                        / "atlas_input"
-                        / f"year{prior_year}"
-                        / fname,
-                    )
-                    for c in candidates:
-                        if c.is_file():
-                            shutil.copy2(c, target_dir / fname)
-                            missing.remove(fname)
-                            break
-
-    return missing
-
-
-def hydrate_atlas_subyear_continuation_outputs(
-    *,
-    tracker: Tracker,
-    settings: PilatesConfig,
-    workspace: Workspace,
-    prior_year: int,
-    start_year: int,
-    state: WorkflowState | None = None,
-    atlas_run_id: str | None = None,
-    preprocess_run_id: str | None = None,
-    preserve_existing: bool,
-    on_missing: str,
-) -> None:
-    # ponytail: shared prior-subyear ATLAS continuation hydration used by both restart and native execution
-    continuation_dir = (
-        Path(workspace.get_atlas_mutable_input_dir()) / f"year{prior_year}"
-    )
-
-    if atlas_run_id is not None:
-        tracker.hydrate_run_outputs(
-            str(atlas_run_id),
-            target_root=workspace.full_path,
-            keys=[f"atlas_continuation_{prior_year}"],
-            preserve_existing=preserve_existing,
-            on_missing=on_missing,
-        )
-        # If the target directory already existed prior to hydration, Consist skips
-        # directory extraction under preserve_existing=True. Recover individual
-        # continuation files if omitted.
-        _recover_prior_atlas_subyear_files(
-            workspace=workspace,
-            state=state,
-            tracker=tracker,
-            prior_year=prior_year,
-            target_dir=continuation_dir,
-            expected_files=("vehicles_output.RData", "households_output.RData"),
-            run_id=atlas_run_id,
-        )
-
-    if preprocess_run_id is not None:
-        prepared_destinations = _atlas_prepared_input_paths_for_year(
-            settings=settings,
-            workspace=workspace,
-            year=prior_year,
-            start_year=start_year,
-        )
-        tracker.hydrate_run_outputs_to_destinations(
-            str(preprocess_run_id),
-            destinations_by_key=prepared_destinations,
-            preserve_existing=preserve_existing,
-            on_missing=on_missing,
-        )
-        _recover_prior_atlas_subyear_files(
-            workspace=workspace,
-            state=state,
-            tracker=tracker,
-            prior_year=prior_year,
-            target_dir=continuation_dir,
-            expected_files=[p.name for p in prepared_destinations.values()],
-            run_id=preprocess_run_id,
-        )
-
-
-def _ensure_prior_atlas_subyear_continuation_inputs(
+def _stage_and_verify_prior_atlas_continuation(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
-    workspace: Workspace,
+    state: StepScope,
     input_root: Path,
+    prior_atlas_households_csv: Path | None,
+    prior_atlas_rdata_bundle: Path | None,
 ) -> None:
-    try:
-        forecast_year = int(state.forecast_year)
-        start_year = int(state.start_year)
-    except (AttributeError, TypeError, ValueError):
+    """Stage prior subyear continuation files into ``input_root/year{prev}`` and assert."""
+    if is_start_year(state, settings):
         return
-    if forecast_year <= start_year:
-        return
-
-    prior_year = forecast_year - 2
-    prior_dir = Path(input_root) / f"year{prior_year}"
-    has_rdata = (prior_dir / "vehicles_output.RData").is_file() and (
-        prior_dir / "households_output.RData"
-    ).is_file()
-    has_households = (prior_dir / "households.csv").is_file()
-    if has_rdata and has_households:
-        return
-
-    tracker = cr.current_tracker()
-    atlas_run_id: str | None = None
-    preprocess_run_id: str | None = None
-    hydration_attempted = False
-
-    if tracker is not None:
-        try:
-            if not has_rdata:
-                atlas_runs = tracker.find_runs(
-                    year=prior_year,
-                    model="atlas_run",
-                    stage="vehicle_ownership",
-                    phase="run",
-                )
-                completed_atlas = [
-                    r for r in atlas_runs if getattr(r, "status", None) == "completed"
-                ]
-                target_atlas = (
-                    completed_atlas[0]
-                    if completed_atlas
-                    else (atlas_runs[0] if atlas_runs else None)
-                )
-                if target_atlas is not None:
-                    atlas_run_id = str(target_atlas.id)
-
-            if not has_households:
-                preprocess_runs = tracker.find_runs(
-                    year=prior_year,
-                    model="atlas_preprocess",
-                    stage="vehicle_ownership",
-                    phase="preprocess",
-                )
-                completed_preprocess = [
-                    r
-                    for r in preprocess_runs
-                    if getattr(r, "status", None) == "completed"
-                ]
-                target_preprocess = (
-                    completed_preprocess[0]
-                    if completed_preprocess
-                    else (preprocess_runs[0] if preprocess_runs else None)
-                )
-                if target_preprocess is not None:
-                    preprocess_run_id = str(target_preprocess.id)
-
-            if atlas_run_id is not None or preprocess_run_id is not None:
-                hydrate_atlas_subyear_continuation_outputs(
-                    tracker=tracker,
-                    settings=settings,
-                    workspace=workspace,
-                    prior_year=prior_year,
-                    start_year=start_year,
-                    state=state,
-                    atlas_run_id=atlas_run_id,
-                    preprocess_run_id=preprocess_run_id,
-                    preserve_existing=True,
-                    on_missing="warn",
-                )
-                hydration_attempted = True
-        except Exception as exc:
-            logger.warning(
-                "Encountered error during ATLAS subyear %s continuation hydration: %s",
-                prior_year,
-                exc,
-            )
-
-    # If tracker hydration was not run (e.g. tracker is None or finding runs failed), attempt direct archive recovery
-    if not hydration_attempted:
-        if (
-            not (prior_dir / "vehicles_output.RData").is_file()
-            or not (prior_dir / "households_output.RData").is_file()
+    step_years = int(get_setting(settings, "atlas.step_years", 2) or 2)
+    prev_year = int(state.forecast_year) - step_years
+    prev_dir = Path(input_root) / f"year{prev_year}"
+    prev_dir.mkdir(parents=True, exist_ok=True)
+    if prior_atlas_households_csv is not None:
+        dst_hh = prev_dir / "households.csv"
+        if prior_atlas_households_csv.is_file() and (
+            not dst_hh.exists()
+            or prior_atlas_households_csv.resolve() != dst_hh.resolve()
         ):
-            _recover_prior_atlas_subyear_files(
-                workspace=workspace,
-                state=state,
-                tracker=tracker,
-                prior_year=prior_year,
-                target_dir=prior_dir,
-                expected_files=("vehicles_output.RData", "households_output.RData"),
-                run_id=atlas_run_id,
-            )
-
-        if not (prior_dir / "households.csv").is_file():
-            _recover_prior_atlas_subyear_files(
-                workspace=workspace,
-                state=state,
-                tracker=tracker,
-                prior_year=prior_year,
-                target_dir=prior_dir,
-                expected_files=("households.csv",),
-                run_id=preprocess_run_id,
-            )
-
-    # If prior subyear runs were recorded in provenance, fail fast if their outputs couldn't be recovered
-    missing_required: list[str] = []
-    if atlas_run_id is not None:
-        if not (prior_dir / "vehicles_output.RData").is_file():
-            missing_required.append("vehicles_output.RData")
-        if not (prior_dir / "households_output.RData").is_file():
-            missing_required.append("households_output.RData")
-    if preprocess_run_id is not None:
-        if not (prior_dir / "households.csv").is_file():
-            missing_required.append("households.csv")
-
-    if missing_required:
+            shutil.copy2(prior_atlas_households_csv, dst_hh)
+    if prior_atlas_rdata_bundle is not None:
+        for fname in ("vehicles_output.RData", "households_output.RData"):
+            src = prior_atlas_rdata_bundle / fname
+            dst = prev_dir / fname
+            if src.is_file() and (not dst.exists() or src.resolve() != dst.resolve()):
+                shutil.copy2(src, dst)
+    missing = [
+        fname
+        for fname in (
+            "households.csv",
+            "vehicles_output.RData",
+            "households_output.RData",
+        )
+        if not (prev_dir / fname).is_file()
+    ]
+    if missing:
         raise RuntimeError(
-            f"Cannot start ATLAS for forecast year {forecast_year}: prior subyear {prior_year} "
-            f"continuation input(s) missing in {prior_dir}: {', '.join(missing_required)}. "
-            f"(resolved atlas_run_id={atlas_run_id}, preprocess_run_id={preprocess_run_id})"
+            f"Cannot start ATLAS for forecast year {state.forecast_year}: "
+            f"prior subyear {prev_year} continuation input(s) missing in {prev_dir}: "
+            f"{', '.join(missing)}"
         )
 
 
@@ -852,6 +541,8 @@ def _ensure_prior_atlas_subyear_continuation_inputs(
         "atlas_jobs_csv": None,
         "atlas_grave_csv": None,
         "atlas_accessibility_csv": None,
+        "prior_atlas_households_csv": None,
+        "prior_atlas_rdata_bundle": None,
     },
     schema_outputs=[],
     output_paths=_native_contract_output_paths(_atlas_run_native_output_paths),
@@ -867,17 +558,20 @@ def _native_atlas_run(
     atlas_jobs_csv: Path,
     atlas_grave_csv: Path | None = None,
     atlas_accessibility_csv: Path | None = None,
+    prior_atlas_households_csv: Path | None = None,
+    prior_atlas_rdata_bundle: Path | None = None,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     atlas_launch_context: AtlasLaunchContext,
 ) -> None:
-    _ensure_prior_atlas_subyear_continuation_inputs(
+    _stage_and_verify_prior_atlas_continuation(
         settings=settings,
         state=state,
-        workspace=workspace,
         input_root=atlas_launch_context.input_root,
+        prior_atlas_households_csv=prior_atlas_households_csv,
+        prior_atlas_rdata_bundle=prior_atlas_rdata_bundle,
     )
     received_inputs = {
         "atlas_households_csv": atlas_households_csv,
@@ -933,7 +627,7 @@ def _native_atlas_postprocess(
     usim_datastore_h5: Path,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> None:
     forecast_year = state.forecast_year
@@ -988,7 +682,7 @@ def _project_atlas_preprocess(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> AtlasPreprocessOutputs:
@@ -1017,7 +711,7 @@ def _project_atlas_run(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> AtlasRunOutputs:
@@ -1045,7 +739,7 @@ def _project_atlas_postprocess(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> AtlasPostprocessOutputs:

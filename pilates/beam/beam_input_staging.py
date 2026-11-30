@@ -22,7 +22,7 @@ from pilates.utils.beam_warmstart import resolve_initial_linkstats_path
 from pilates.utils.coupler_helpers import resolve_existing_path
 from pilates.utils.io import locate_beam_file
 from pilates.utils.settings_helper import get as get_setting
-from pilates.workflows.state_helpers import resolve_forecast_year
+from pilates.workflows.scope import resolve_forecast_year
 from pilates.workflows.artifact_keys import (
     ATLAS_VEHICLES2_OUTPUT,
     BEAM_HOUSEHOLDS_IN,

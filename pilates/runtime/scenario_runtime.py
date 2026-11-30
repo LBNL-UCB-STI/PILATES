@@ -13,7 +13,7 @@ from typing import (
 )
 
 if TYPE_CHECKING:
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
 
 from pilates.config import PilatesConfig
 
@@ -120,7 +120,7 @@ def resolve_cache_epoch(settings: PilatesConfig) -> int:
 def build_scenario_runtime_contract(
     *,
     settings: PilatesConfig,
-    state: "WorkflowState",
+    state: "StepScope",
     workspace: Any,
     scenario_id: str,
     seed: Optional[int],

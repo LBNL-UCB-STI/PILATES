@@ -5,7 +5,7 @@ from typing import Generic, TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from pilates.workspace import Workspace
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
 
 
 PostprocessInputsT = TypeVar("PostprocessInputsT")
@@ -18,7 +18,7 @@ class GenericPostprocessor(ABC, Generic[PostprocessInputsT, PostprocessOutputsT]
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         self.model_name = model_name
         self.state = state

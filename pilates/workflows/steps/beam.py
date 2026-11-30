@@ -91,7 +91,7 @@ from pilates.workflows.artifact_keys import (
     LINKSTATS_WARMSTART,
     ZARR_SKIMS,
 )
-from pilates.workflows.state_helpers import (
+from pilates.workflows.scope import (
     requires_prior_beam_linkstats_handoff,
     resolve_forecast_year,
 )

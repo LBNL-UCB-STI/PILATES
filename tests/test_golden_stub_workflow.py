@@ -90,7 +90,7 @@ from pilates.workflows.orchestrator import (
 )
 from pilates.workflows.sim_state import LandUseState, SimState
 from tests.workflow_contract_harness import build_runtime_context
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 
 
 EXPECTED_STAGE_MODELS = (
@@ -346,6 +346,7 @@ def _build_settings(tmp_path: Path):
             "basedir": "/atlas",
             "codedir": "/atlas/code",
             "command_template": "atlas {0}",
+            "enforce_step_alignment": False,
         },
         "activitysim": {
             "local_input_folder": "activitysim/input",
@@ -414,7 +415,7 @@ def golden_stub_env(tmp_path, monkeypatch):
     settings.atlas.beamac = 0
 
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
+    state = StepScope.from_settings(settings)
     Path(settings.urbansim.local_data_input_folder).mkdir(parents=True, exist_ok=True)
 
     usim_dir = Path(workspace.get_usim_mutable_data_dir())

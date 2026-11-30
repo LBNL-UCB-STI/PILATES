@@ -51,7 +51,7 @@ from pilates.urbansim.admission import (
 )
 from pilates.utils.admission_helpers import extract_admission_reports
 from pilates.workflows.orchestrator import run_pilates
-from pilates.workflows.state_helpers import requires_prior_beam_skim_handoff
+from pilates.workflows.scope import StepScope, requires_prior_beam_skim_handoff
 from pilates.utils.consist_types import ScenarioWithCoupler
 from pilates.runtime.failure_hints import (
     RUN_FAILURE_CONTEXT,
@@ -74,7 +74,6 @@ from pilates.runtime.run_publishers import (
 )
 from pilates.runtime.storage_probe import log_local_storage_info_if_enabled
 from pilates.workflows._profile import ensure_runtime_flags_initialized
-from pilates.workflows.state import WorkflowState
 
 warnings.simplefilter(action="ignore", category=FutureWarning)
 
@@ -102,7 +101,7 @@ class PreparedRunContext:
     """
 
     settings: PilatesConfig
-    state: WorkflowState
+    state: StepScope
     workspace: Workspace
     tracker: Tracker
     snapshot_manager: ConsistDbSnapshotManager
@@ -204,7 +203,7 @@ def _resolve_run_storage_roots(settings: PilatesConfig) -> tuple[str, str]:
 def _build_scenario_runtime_contract(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     scenario_id: str,
     seed: Optional[int],
@@ -226,7 +225,7 @@ def _build_scenario_runtime_contract(
 def _prepare_run_context(
     *,
     settings: Optional[PilatesConfig] = None,
-    state: Optional[WorkflowState] = None,
+    state: Optional[StepScope] = None,
     clear_failure_context: bool = True,
 ) -> PreparedRunContext:
     """
@@ -239,7 +238,15 @@ def _prepare_run_context(
         settings = parse_args_and_settings()
     ensure_runtime_flags_initialized(settings)
     if state is None:
-        state = WorkflowState.from_settings(settings)
+        intervals = settings.forecast_intervals()
+        first_fy = intervals[0].forecast_year if intervals else settings.run.start_year
+        state = StepScope(
+            start_year=settings.run.start_year,
+            year=settings.run.start_year,
+            forecast_year=first_fy,
+            iteration=0,
+            full_settings=settings,
+        )
     set_run_failure_context(settings=settings, state=state)
 
     _log_local_storage_info()
@@ -450,7 +457,7 @@ def _emit_pre_scenario_failure(
 def main(
     *,
     settings: Optional[PilatesConfig] = None,
-    state: Optional[WorkflowState] = None,
+    state: Optional[StepScope] = None,
     clear_failure_context: bool = True,
 ):
     """

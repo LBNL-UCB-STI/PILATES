@@ -61,10 +61,12 @@ from pilates.workflows.artifact_keys import (
     USIM_POPULATION_SOURCE_H5,
     ZARR_SKIMS,
 )
-from pilates.workflows.state_helpers import (
+from pilates.workflows.scope import (
+    StepScope,
     requires_prior_beam_skim_handoff,
     resolve_forecast_year,
 )
+from pilates.utils.io import is_land_use_enabled
 from pilates.workflows.consist_metadata import consist_step_meta
 from pilates.workflows.contracts import (
     ConfigContract,
@@ -76,7 +78,6 @@ from pilates.workflows.contracts import (
 from pilates.workflows.sim_state import ArtifactRef, SimState
 from pilates.workspace import Workspace
 from pilates.utils.coupler_helpers import artifact_to_path, resolve_existing_path
-from pilates.workflows.state import WorkflowState
 
 from .shared import (
     _activitysim_output_facet_meta,
@@ -89,21 +90,27 @@ from .shared import (
 logger = logging.getLogger(__name__)
 
 
-def _land_use_enabled(state: WorkflowState) -> bool:
+def _land_use_enabled(state: object, *, settings: PilatesConfig | None = None) -> bool:
     """Return whether this invocation has a preceding UrbanSim producer."""
-
-    try:
-        return state.is_enabled(WorkflowState.Stage.land_use)
-    except AttributeError:
-        # Lightweight resolver tests and legacy callers may use a state facade
-        # without enabled-stage metadata.  Those retain bootstrap semantics.
-        return False
+    if settings is None:
+        try:
+            settings = state.full_settings  # type: ignore[attr-defined]
+        except AttributeError:
+            settings = None
+    if settings is not None:
+        return is_land_use_enabled(settings)
+    is_enabled = getattr(state, "is_enabled", None)
+    if callable(is_enabled):
+        stage_enum = getattr(state, "Stage", None)
+        land_use_stage = getattr(stage_enum, "land_use", "land_use")
+        return bool(is_enabled(land_use_stage))
+    return False
 
 
 def activitysim_run_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     produces_zarr: bool,
 ) -> Dict[str, Any]:
@@ -157,7 +164,7 @@ def activitysim_run_output_paths(
 def activitysim_preprocess_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
@@ -200,7 +207,7 @@ def activitysim_preprocess_output_paths(
 def activitysim_postprocess_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
@@ -385,7 +392,7 @@ def _native_activitysim_step_inputs(
     required_roles: tuple[str, ...],
     optional_roles: tuple[str, ...],
     logical_destinations: Mapping[str, Any],
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState,
     prior_outputs: Mapping[str, ArtifactRef] | None = None,
@@ -424,7 +431,7 @@ def _native_activitysim_step_inputs(
 def _activitysim_preprocess_resolver(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     **_: Any,
@@ -453,7 +460,7 @@ def _activitysim_preprocess_resolver(
 def _activitysim_run_resolver(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     **_: Any,
@@ -592,7 +599,7 @@ def _activitysim_run_resolver(
 def _activitysim_postprocess_resolver(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     prior_outputs: Mapping[str, ArtifactRef] | None = None,
@@ -604,7 +611,7 @@ def _activitysim_postprocess_resolver(
         *_ACTIVITYSIM_POSTPROCESS_BASE_REQUIRED_ROLES,
         *configured_asim_output_keys(settings),
     )
-    if _land_use_enabled(state):
+    if _land_use_enabled(state, settings=settings):
         required_roles = tuple(
             dict.fromkeys(
                 (*base_required, USIM_POPULATION_SOURCE_H5, USIM_DATASTORE_CURRENT_H5)
@@ -753,7 +760,7 @@ def _is_population_source_alias(population_source: Any, current_datastore: Any) 
 def _activitysim_execution_options(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> ExecutionOptions:
@@ -833,7 +840,7 @@ def _activitysim_run_produces_zarr(
 def _activitysim_run_native_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs,
 ) -> Dict[str, Any]:
@@ -851,7 +858,7 @@ def _project_activitysim_preprocess_outputs(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> ActivitySimPreprocessOutputs:
@@ -901,7 +908,7 @@ def _project_activitysim_run_outputs(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> ActivitySimRunOutputs:
@@ -954,7 +961,7 @@ def _project_activitysim_postprocess_outputs(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> ActivitySimPostprocessOutputs:
@@ -1021,7 +1028,7 @@ def _activitysim_preprocess_callable(
     final_skims_omx: Path | None = None,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> None:
     """Run ActivitySim preprocessing from the resolved semantic input paths."""
@@ -1124,7 +1131,7 @@ def _activitysim_run_callable(
     omx_skims: Path | None = None,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     activitysim_launch_context: ActivitySimLaunchContext | None = None,
     activitysim_config_staging_plan: ActivitySimConfigStagingPlan | None = None,
@@ -1247,7 +1254,7 @@ def _activitysim_postprocess_callable(
     usim_datastore_base_h5: Path | None = None,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> None:
     """Postprocess persisted ActivitySim raw outputs without a holder lookup."""

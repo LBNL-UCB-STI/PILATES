@@ -16,7 +16,7 @@ from pilates.workspace import Workspace
 from pilates.utils.coupler_helpers import artifact_to_existing_path
 from pilates.utils.state_access import uses_input_datastore
 from pilates.workflows.artifact_keys import ATLAS_VEHICLES2_OUTPUT
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 from pilates.generic.postprocessor import GenericPostprocessor
 
 logger = logging.getLogger(__name__)
@@ -532,7 +532,7 @@ from pilates.utils.usim_h5 import get_usim_datastore_fname
 
 
 def resolve_atlas_usim_datastore_path(
-    settings: PilatesConfig, state: "WorkflowState", workspace: Workspace
+    settings: PilatesConfig, state: "StepScope", workspace: Workspace
 ) -> Path:
     """Resolve the UrbanSim datastore ATLAS should read/update for this subrun."""
     explicit_value = getattr(state, "atlas_usim_datastore_h5", None)
@@ -562,7 +562,7 @@ class AtlasPostprocessor(GenericPostprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 

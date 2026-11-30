@@ -31,6 +31,7 @@ from pilates.config.models import ZonesConfig
 from pilates.urbansim.outputs import UrbanSimRunOutputs
 from pilates.urbansim.runner import UrbansimRunner
 from pilates.utils import consist_runtime as cr
+from pilates.workflows.scope import StepScope
 from pilates.workflows.artifact_keys import (
     BEAM_HOUSEHOLDS_IN,
     BEAM_PERSONS_IN,
@@ -45,13 +46,12 @@ from pilates.workflows.orchestrator import (
     _run_supply_demand_loop,
     bootstrap_initial_state,
     run_land_use_stage as _run_land_use_stage,
-    run_vehicle_ownership_stage as _run_vehicle_ownership_stage,
+    init_vehicle_fleet as _init_vehicle_fleet,
 )
 from tests.workflow_contract_harness import (
     write_file as _write_file,
     write_parquet as _write_parquet,
 )
-from pilates.workflows.state import WorkflowState
 
 
 def _reconfigure_models(
@@ -63,7 +63,7 @@ def _reconfigure_models(
     vehicle_ownership: bool,
     activity_demand: bool,
     traffic_assignment: bool,
-) -> WorkflowState:
+) -> StepScope:
     settings.run.models.land_use = "urbansim" if land_use else None
     settings.run.models.vehicle_ownership = "atlas" if vehicle_ownership else None
     settings.run.models.activity_demand = "activitysim" if activity_demand else None
@@ -88,12 +88,12 @@ def _reconfigure_models(
     if runtime_options is not None:
         runtime_options.state_file_loc = str(state_file)
 
-    return WorkflowState.from_settings(settings)
+    return StepScope.from_settings(settings)
 
 
 def _mark_initialized(
     env: dict,
-    state: WorkflowState,
+    state: StepScope,
     *,
     marker_name: str,
     publish_initial_usim_datastore: bool = False,
@@ -129,7 +129,7 @@ def _mark_initialized(
 
 
 def _publish_input_roles(
-    scenario, state: WorkflowState, roles: dict[str, Path]
+    scenario, state: StepScope, roles: dict[str, Path]
 ) -> dict[str, object]:
     published: dict[str, object] = {}
     with scenario.trace(
@@ -632,13 +632,12 @@ def test_stubbed_land_use_atlas_stage_keeps_usim_datastore_out_of_atlas_run_outp
         year=state.forecast_year,
     )
 
-    sim_state = _run_vehicle_ownership_stage(
+    sim_state = _init_vehicle_fleet(
         scenario=scenario,
         settings=env["settings"],
         state=state,
         workspace=env["workspace"],
         sim_state=sim_state,
-        year=state.forecast_year,
     )
 
     assert coupler.get(USIM_DATASTORE_H5) is not None

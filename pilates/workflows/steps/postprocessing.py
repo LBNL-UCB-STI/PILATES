@@ -21,7 +21,7 @@ from pilates.workflows.contracts import (
     StepDefinition,
 )
 from pilates.workflows.sim_state import ArtifactRef, SimState
-from pilates.workflows.state_helpers import resolve_forecast_year
+from pilates.workflows.scope import resolve_forecast_year
 from pilates.workflows.steps.shared import (
     _build_step_call_inputs,
     _metadata_cache_options,

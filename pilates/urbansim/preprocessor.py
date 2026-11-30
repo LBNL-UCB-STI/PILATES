@@ -17,10 +17,10 @@ from pilates.utils.settings_helper import get as get_setting
 from pilates.utils.state_access import current_year
 from pilates.utils.usim_h5 import get_usim_datastore_fname, resolve_urbansim_region_id
 from pilates.utils.zone_utils import resolve_canonical_zone_source_path
-from pilates.workflows.state_helpers import requires_prior_beam_skim_handoff
+from pilates.workflows.scope import requires_prior_beam_skim_handoff
 
 if TYPE_CHECKING:
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
     from pilates.workspace import Workspace
 
 logger = logging.getLogger(__name__)
@@ -175,7 +175,7 @@ def _stage_declared_urbansim_datastore(
 def stage_urbansim_run_workspace(
     *,
     settings: PilatesConfig,
-    state: "WorkflowState",
+    state: "StepScope",
     workspace: "Workspace",
     usim_datastore_h5: Path,
     final_skims_omx: Path | None,
