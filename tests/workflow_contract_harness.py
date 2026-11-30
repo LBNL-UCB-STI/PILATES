@@ -276,6 +276,7 @@ def build_settings(tmp_path: Any) -> Any:
             "basedir": "/atlas",
             "codedir": "/atlas/code",
             "command_template": "atlas {0}",
+            "enforce_step_alignment": False,
         },
         "activitysim": {
             "local_input_folder": "activitysim/input",

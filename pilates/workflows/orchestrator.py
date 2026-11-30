@@ -55,6 +55,7 @@ from pilates.workflows.artifact_keys import (
 )
 from pilates.workflows.scope import (
     StepScope,
+    effective_supply_demand_iterations,
     requires_prior_beam_linkstats_handoff,
     requires_prior_beam_skim_handoff,
     resolve_forecast_year,
@@ -488,6 +489,106 @@ def run_land_use_stage(
     return sim_state
 
 
+def _execute_atlas_subyear(
+    *,
+    scenario: ScenarioWithCoupler,
+    settings: PilatesConfig,
+    scope: StepScope,
+    workspace: Workspace,
+    sim_state: SimState,
+    atlas_year: int,
+    forecast_year: int,
+    is_init: bool = False,
+    plan_recorder: DryRunRecorder | None = None,
+) -> SimState:
+    """Execute one ATLAS ``(preprocess -> run -> postprocess)`` sub-year."""
+    prep_result, _ = execute_step(
+        scenario=scenario,
+        definition=atlas_preprocess,
+        settings=settings,
+        state=scope,
+        workspace=workspace,
+        stage="vehicle_ownership",
+        year=atlas_year,
+        iteration=scope.iteration,
+        phase="preprocess",
+        sim_state=sim_state,
+        plan_recorder=plan_recorder,
+    )
+    run_result, _ = execute_step(
+        scenario=scenario,
+        definition=atlas_run,
+        settings=settings,
+        state=scope,
+        workspace=workspace,
+        stage="vehicle_ownership",
+        year=atlas_year,
+        iteration=scope.iteration,
+        phase="run",
+        sim_state=sim_state,
+        prior_outputs=prep_result.outputs,
+        plan_recorder=plan_recorder,
+    )
+    continuation = AtlasContinuation(
+        year=atlas_year,
+        households_csv=prep_result.outputs["atlas_households_csv"],
+        rdata_bundle=run_result.outputs[f"atlas_continuation_{atlas_year}"],
+    )
+    sim_state = replace(
+        sim_state,
+        atlas=replace(
+            sim_state.atlas,
+            vehicles=run_result.outputs.get(f"vehicles_{atlas_year}"),
+            households_with_cars=run_result.outputs.get(f"householdv_{atlas_year}"),
+            continuation=continuation,
+            last_simulated_year=atlas_year,
+        ),
+    )
+    post_result, post_outputs = execute_step(
+        scenario=scenario,
+        definition=atlas_postprocess,
+        settings=settings,
+        state=scope,
+        workspace=workspace,
+        stage="vehicle_ownership",
+        year=atlas_year,
+        iteration=scope.iteration,
+        phase="postprocess",
+        sim_state=sim_state,
+        plan_recorder=plan_recorder,
+    )
+    hh_cars_ref = post_result.outputs.get(ATLAS_VEHICLES2_OUTPUT)
+    pop_ref: ArtifactRef | None = post_result.outputs.get(
+        USIM_POPULATION_SOURCE_H5,
+        post_outputs.usim_datastore_h5,
+    )
+    updated_land_use = sim_state.land_use
+    if pop_ref is not None:
+        if is_init:
+            updated_land_use = replace(
+                updated_land_use,
+                current_h5=pop_ref,
+                population_source=pop_ref,
+            )
+        elif atlas_year < forecast_year:
+            updated_land_use = replace(
+                updated_land_use,
+                population_source=pop_ref,
+            )
+        else:
+            updated_land_use = replace(
+                updated_land_use,
+                population_source=pop_ref,
+                current_h5=pop_ref,
+                merged_h5=pop_ref,
+            )
+    return replace(
+        sim_state,
+        land_use=updated_land_use,
+        atlas=replace(sim_state.atlas, hh_cars=hh_cars_ref),
+    )
+
+
 def init_vehicle_fleet(
     *,
     scenario: ScenarioWithCoupler,
@@ -525,77 +626,16 @@ def init_vehicle_fleet(
         archive_run_dir=state.archive_run_dir,
         full_settings=settings,
     )
-    prep_result, _ = execute_step(
+    sim_state = _execute_atlas_subyear(
         scenario=scenario,
-        definition=atlas_preprocess,
         settings=settings,
-        state=init_scope,
+        scope=init_scope,
         workspace=workspace,
-        stage="vehicle_ownership",
-        year=start_year,
-        iteration=0,
-        phase="preprocess",
         sim_state=sim_state,
+        atlas_year=start_year,
+        forecast_year=start_year,
+        is_init=True,
         plan_recorder=plan_recorder,
-    )
-    run_result, _ = execute_step(
-        scenario=scenario,
-        definition=atlas_run,
-        settings=settings,
-        state=init_scope,
-        workspace=workspace,
-        stage="vehicle_ownership",
-        year=start_year,
-        iteration=0,
-        phase="run",
-        sim_state=sim_state,
-        prior_outputs=prep_result.outputs,
-        plan_recorder=plan_recorder,
-    )
-    continuation = AtlasContinuation(
-        year=start_year,
-        households_csv=prep_result.outputs["atlas_households_csv"],
-        rdata_bundle=run_result.outputs[f"atlas_continuation_{start_year}"],
-    )
-    sim_state = replace(
-        sim_state,
-        atlas=replace(
-            sim_state.atlas,
-            vehicles=run_result.outputs.get(f"vehicles_{start_year}"),
-            households_with_cars=run_result.outputs.get(f"householdv_{start_year}"),
-            continuation=continuation,
-            last_simulated_year=start_year,
-        ),
-    )
-    post_result, post_outputs = execute_step(
-        scenario=scenario,
-        definition=atlas_postprocess,
-        settings=settings,
-        state=init_scope,
-        workspace=workspace,
-        stage="vehicle_ownership",
-        year=start_year,
-        iteration=0,
-        phase="postprocess",
-        sim_state=sim_state,
-        plan_recorder=plan_recorder,
-    )
-    hh_cars_ref = post_result.outputs.get(ATLAS_VEHICLES2_OUTPUT)
-    pop_ref: ArtifactRef | None = post_result.outputs.get(
-        USIM_POPULATION_SOURCE_H5,
-        post_outputs.usim_datastore_h5,
-    )
-    updated_land_use = sim_state.land_use
-    if pop_ref is not None:
-        updated_land_use = replace(
-            updated_land_use,
-            current_h5=pop_ref,
-            population_source=pop_ref,
-        )
-    sim_state = replace(
-        sim_state,
-        land_use=updated_land_use,
-        atlas=replace(sim_state.atlas, hh_cars=hh_cars_ref),
     )
     _sync_coupler(scenario, sim_state, last_synced=last_synced)
     return sim_state
@@ -672,86 +712,16 @@ def run_vehicle_ownership_stage(
             archive_run_dir=state.archive_run_dir,
             full_settings=settings,
         )
-        prep_result, _ = execute_step(
+        sim_state = _execute_atlas_subyear(
             scenario=scenario,
-            definition=atlas_preprocess,
             settings=settings,
-            state=atlas_scope,
+            scope=atlas_scope,
             workspace=workspace,
-            stage="vehicle_ownership",
-            year=atlas_year,
-            iteration=atlas_scope.iteration,
-            phase="preprocess",
             sim_state=sim_state,
+            atlas_year=atlas_year,
+            forecast_year=forecast_year,
+            is_init=False,
             plan_recorder=plan_recorder,
-        )
-
-        run_result, _ = execute_step(
-            scenario=scenario,
-            definition=atlas_run,
-            settings=settings,
-            state=atlas_scope,
-            workspace=workspace,
-            stage="vehicle_ownership",
-            year=atlas_year,
-            iteration=atlas_scope.iteration,
-            phase="run",
-            sim_state=sim_state,
-            prior_outputs=prep_result.outputs,
-            plan_recorder=plan_recorder,
-        )
-        next_continuation = AtlasContinuation(
-            year=atlas_year,
-            households_csv=prep_result.outputs["atlas_households_csv"],
-            rdata_bundle=run_result.outputs[f"atlas_continuation_{atlas_year}"],
-        )
-        sim_state = replace(
-            sim_state,
-            atlas=replace(
-                sim_state.atlas,
-                vehicles=run_result.outputs.get(f"vehicles_{atlas_year}"),
-                households_with_cars=run_result.outputs.get(f"householdv_{atlas_year}"),
-                continuation=next_continuation,
-                last_simulated_year=atlas_year,
-            ),
-        )
-
-        post_result, post_outputs = execute_step(
-            scenario=scenario,
-            definition=atlas_postprocess,
-            settings=settings,
-            state=atlas_scope,
-            workspace=workspace,
-            stage="vehicle_ownership",
-            year=atlas_year,
-            iteration=atlas_scope.iteration,
-            phase="postprocess",
-            sim_state=sim_state,
-            plan_recorder=plan_recorder,
-        )
-        hh_cars_ref = post_result.outputs.get(ATLAS_VEHICLES2_OUTPUT)
-        pop_ref: ArtifactRef | None = post_result.outputs.get(
-            USIM_POPULATION_SOURCE_H5,
-            post_outputs.usim_datastore_h5,
-        )
-        updated_land_use = sim_state.land_use
-        if pop_ref is not None:
-            if atlas_year < forecast_year:
-                updated_land_use = replace(
-                    updated_land_use,
-                    population_source=pop_ref,
-                )
-            else:
-                updated_land_use = replace(
-                    updated_land_use,
-                    population_source=pop_ref,
-                    current_h5=pop_ref,
-                    merged_h5=pop_ref,
-                )
-        sim_state = replace(
-            sim_state,
-            land_use=updated_land_use,
-            atlas=replace(sim_state.atlas, hh_cars=hh_cars_ref),
         )
 
     _sync_coupler(scenario, sim_state, last_synced=last_synced)
@@ -898,15 +868,7 @@ def _effective_supply_demand_iterations(
     iteration: int,
 ) -> int:
     del state
-    configured_iters = int(settings.run.supply_demand_iters)
-    run_models = get_setting(settings, "run.models")
-    if (
-        run_models is not None
-        and run_models.activity_demand is None
-        and configured_iters > 1
-    ):
-        return max(1, iteration + 1)
-    return configured_iters
+    return effective_supply_demand_iterations(settings, iteration)
 
 
 def _should_run_full_skim(

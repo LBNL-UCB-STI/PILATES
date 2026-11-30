@@ -118,6 +118,7 @@ def make_conforming_settings(
             "basedir": "/atlas",
             "codedir": "/atlas/code",
             "command_template": "atlas {0}",
+            "enforce_step_alignment": False,
         },
         "activitysim": {
             "local_input_folder": "activitysim/input",

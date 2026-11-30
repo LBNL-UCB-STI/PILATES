@@ -49,6 +49,7 @@ from pilates.workflows.artifact_keys import (
 )
 
 logger = logging.getLogger(__name__)
+_COMPILE_EPOCH_CACHE: dict[Path, Path] = {}
 
 ActivitysimSkimMode = Literal["omx", "zarr"]
 
@@ -739,9 +740,17 @@ class ActivitysimRunner(GenericRunner):
                 generated_zarr_path=None,
             )
 
-        try:
-            existing_epoch = self.state._activitysim_compile_epoch
-        except AttributeError:
+        cache_key = launch_context.shared_cache_dir.resolve()
+        if isinstance(self.state, StepScope):
+            existing_epoch = _COMPILE_EPOCH_CACHE.get(cache_key)
+        else:
+            try:
+                existing_epoch = self.state._activitysim_compile_epoch
+            except AttributeError:
+                existing_epoch = _COMPILE_EPOCH_CACHE.get(cache_key)
+        if existing_epoch is not None and not _dir_contains_files(
+            str(existing_epoch / "numba")
+        ):
             existing_epoch = None
         if existing_epoch is not None:
             logger.info("ActivitySim Numba warmup: reused private epoch")
@@ -793,15 +802,20 @@ class ActivitysimRunner(GenericRunner):
                 )
             body_skim_mode = "zarr"
             body_zarr_input_path = str(generated_zarr_path)
-        if existing_epoch is None and not isinstance(self.state, StepScope):
-            try:
-                if self.state._activitysim_compile_epoch is not None:
-                    raise RuntimeError(
-                        "ActivitySim compile epoch already recorded for state"
+        if existing_epoch is None:
+            if isinstance(self.state, StepScope):
+                _COMPILE_EPOCH_CACHE[cache_key] = epoch_context.shared_cache_dir
+            else:
+                try:
+                    if self.state._activitysim_compile_epoch is not None:
+                        raise RuntimeError(
+                            "ActivitySim compile epoch already recorded for state"
+                        )
+                    self.state._activitysim_compile_epoch = (
+                        epoch_context.shared_cache_dir
                     )
-                self.state._activitysim_compile_epoch = epoch_context.shared_cache_dir
-            except AttributeError:
-                pass
+                except AttributeError:
+                    _COMPILE_EPOCH_CACHE[cache_key] = epoch_context.shared_cache_dir
         return ActivitySimPreparationResult(
             launch_context=epoch_context,
             skim_mode=body_skim_mode,

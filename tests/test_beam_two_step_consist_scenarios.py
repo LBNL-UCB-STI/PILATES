@@ -78,7 +78,7 @@ def _run_beam_steps(*, scenario, year, iteration, context):
 
 from pilates.workflows.steps.beam import beam_run
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 
 _TEST_ZONE_IDS = ["101", "102"]
 _TEST_TIME_PERIODS = ["EA", "AM", "MD", "PM", "EV"]
@@ -237,23 +237,13 @@ matsim.modules.network.inputNetworkFile = ""
     r5_dir.mkdir(parents=True, exist_ok=True)
     (r5_dir / "network.osm.pbf").write_bytes(b"dummy_osm_pbf")
 
-    state = WorkflowState(
+    state = StepScope(
         start_year=2020,
-        end_year=2021,
-        travel_model_freq=1,
-        land_use_enabled=False,
-        vehicle_ownership_model_enabled=False,
-        activity_demand_enabled=enable_activitysim_skims,
-        traffic_assignment_enabled=True,
         year=2020,
-        major_stage=WorkflowState.Stage.traffic_assignment,
-        inner_iter=0,
-        sub_stage=None,
-        file_loc=None,
-        asim_compiled=False,
+        forecast_year=2020,
+        iteration=0,
         full_settings=cfg,
     )
-    state.forecast_year = 2020
     context = SimpleNamespace(settings=cfg, state=state, workspace=ws)
 
     local_run_dir = Path(ws.full_path).resolve()
@@ -572,7 +562,11 @@ def test_scenario_3_scratch_wiped_after_interrupted_postprocess_restarts_idempot
     env = _create_test_environment(tmp_path, enable_activitysim_skims=True)
     archive_dir = env["local_run_dir"] / "archive_run"
     archive_dir.mkdir(parents=True, exist_ok=True)
-    env["context"].state.archive_run_dir = str(archive_dir)
+    from dataclasses import replace
+
+    env["context"].state = replace(
+        env["context"].state, archive_run_dir=str(archive_dir)
+    )
 
     run_counts = {"container": 0}
     container_stub = _make_container_stub(write_real_omx_skims=True)
@@ -736,7 +730,11 @@ def test_scenario_4b_scratch_wiped_after_iteration_0_postprocess_hydrates_zarr_s
     env = _create_test_environment(tmp_path, enable_activitysim_skims=True)
     archive_dir = tmp_path / "archive_root"
     archive_dir.mkdir(parents=True, exist_ok=True)
-    env["context"].state.archive_run_dir = str(archive_dir)
+    from dataclasses import replace
+
+    env["context"].state = replace(
+        env["context"].state, archive_run_dir=str(archive_dir)
+    )
     run_counts = {"container": 0, "postprocess": 0}
     container_stub = _make_container_stub(write_real_omx_skims=True)
 
@@ -757,7 +755,7 @@ def test_scenario_4b_scratch_wiped_after_iteration_0_postprocess_hydrates_zarr_s
                 for k, art in env["seed_artifacts"].items():
                     scenario.coupler.set_from_artifact(k, art)
 
-                env["context"].state.inner_iter = 0
+                env["context"].state = replace(env["context"].state, iteration=0)
                 res0 = _run_beam_steps(
                     scenario=scenario, year=2020, iteration=0, context=env["context"]
                 )
@@ -796,7 +794,7 @@ def test_scenario_4b_scratch_wiped_after_iteration_0_postprocess_hydrates_zarr_s
                 for k, art in env["seed_artifacts"].items():
                     scenario.coupler.set_from_artifact(k, art)
 
-                env["context"].state.inner_iter = 0
+                env["context"].state = replace(env["context"].state, iteration=0)
                 res0_restart = _run_beam_steps(
                     scenario=scenario, year=2020, iteration=0, context=env["context"]
                 )
@@ -810,7 +808,7 @@ def test_scenario_4b_scratch_wiped_after_iteration_0_postprocess_hydrates_zarr_s
                 for k in (BEAM_PLANS_IN, BEAM_HOUSEHOLDS_IN, BEAM_PERSONS_IN):
                     scenario.coupler.set_from_artifact(k, env["seed_artifacts"][k])
 
-                env["context"].state.inner_iter = 1
+                env["context"].state = replace(env["context"].state, iteration=1)
                 res1 = _run_beam_steps(
                     scenario=scenario, year=2020, iteration=1, context=env["context"]
                 )

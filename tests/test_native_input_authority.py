@@ -10,8 +10,8 @@ from pilates.workflows.artifact_keys import (
     FINAL_SKIMS_OMX,
     ZARR_SKIMS,
 )
-from pilates.workflows.orchestrator import AtlasSubState
-from pilates.workflows.state_helpers import (
+from pilates.workflows.scope import (
+    StepScope,
     requires_prior_beam_linkstats_handoff,
     requires_prior_beam_skim_handoff,
 )
@@ -28,11 +28,18 @@ from pilates.beam.beam_input_staging import copy_vehicles_from_atlas
 from tests.conftest import make_conforming_workspace
 
 
-def _settings(*, traffic_assignment: str | None = "beam") -> SimpleNamespace:
+def _settings(
+    *,
+    traffic_assignment: str | None = "beam",
+    land_use: str | None = None,
+) -> SimpleNamespace:
     return SimpleNamespace(
         run=SimpleNamespace(
             start_year=2020,
-            models=SimpleNamespace(traffic_assignment=traffic_assignment),
+            models=SimpleNamespace(
+                traffic_assignment=traffic_assignment,
+                land_use=land_use,
+            ),
         )
     )
 
@@ -90,21 +97,14 @@ def test_prior_beam_linkstats_handoff_is_required_only_after_bootstrap() -> None
 def test_atlas_subyear_requires_prior_beam_skim_at_later_parent_iteration() -> None:
     """ATLAS sub-years retain the parent iteration used by input authority."""
 
-    class ParentState:
-        year = 2020
-        forecast_year = 2022
-        start_year = 2020
-        full_settings = None
-
-        def __init__(self) -> None:
-            self.current_inner_iter = 1
-
-        @property
-        def iteration(self) -> int:
-            return self.current_inner_iter
-
-    parent = ParentState()
-    atlas_state = AtlasSubState(parent, 2020)
+    atlas_state = StepScope(
+        start_year=2020,
+        year=2020,
+        forecast_year=2020,
+        main_forecast_year=2022,
+        interval_start_year=2020,
+        iteration=1,
+    )
 
     assert requires_prior_beam_skim_handoff(
         settings=_settings(),
@@ -115,17 +115,14 @@ def test_atlas_subyear_requires_prior_beam_skim_at_later_parent_iteration() -> N
 def test_atlas_later_subyear_does_not_require_beam_skim_before_first_beam_run() -> None:
     """ATLAS sub-years do not themselves advance the BEAM handoff frontier."""
 
-    class ParentState:
-        year = 2020
-        forecast_year = 2022
-        start_year = 2020
-        full_settings = None
-
-        @property
-        def iteration(self) -> int:
-            return 0
-
-    atlas_state = AtlasSubState(ParentState(), 2022)
+    atlas_state = StepScope(
+        start_year=2020,
+        year=2022,
+        forecast_year=2022,
+        main_forecast_year=2022,
+        interval_start_year=2020,
+        iteration=0,
+    )
 
     assert not requires_prior_beam_skim_handoff(
         settings=_settings(),
@@ -297,11 +294,12 @@ def test_activitysim_preprocess_does_not_declare_stale_omx_after_bootstrap() -> 
 def test_activitysim_population_source_cannot_fall_back_after_land_use(
     monkeypatch,
 ) -> None:
+    lu_settings = _settings(land_use="urbansim")
     state = SimpleNamespace(
         current_year=2022,
         iteration=0,
         year=2022,
-        is_enabled=lambda _stage: True,
+        full_settings=lu_settings,
     )
     monkeypatch.setattr(
         activitysim.ActivitysimPreprocessor,
@@ -310,7 +308,7 @@ def test_activitysim_population_source_cannot_fall_back_after_land_use(
     )
     # With land_use enabled and population_source missing, current_h5 is NOT used as fallback
     resolved = activitysim._activitysim_preprocess_resolver(
-        settings=_settings(),
+        settings=lu_settings,
         state=state,
         workspace=make_conforming_workspace(".", full_path="."),
         sim_state=SimState(land_use=LandUseState(current_h5=Path("curr.h5"))),

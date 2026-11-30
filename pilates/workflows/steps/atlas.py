@@ -53,7 +53,6 @@ from .shared import (
 )
 from .urbansim import (
     _urbansim_population_source_path,
-    _urbansim_run_native_output_paths,
 )
 
 logger = logging.getLogger(__name__)
@@ -275,12 +274,10 @@ def _resolve_atlas_datastore_target(
             or sim_state.land_use.current_h5
             or sim_state.land_use.forecast_output
         )
-        datastore_dest = Path(
-            _urbansim_run_native_output_paths(
-                settings=settings,
-                state=state,
-                workspace=workspace,
-            )[USIM_DATASTORE_H5]
+        datastore_dest = mutable_dir / get_usim_datastore_fname(
+            settings,
+            io="input",
+            year=state.forecast_year,
         )
     return False, datastore_dest, selected_datastore
 

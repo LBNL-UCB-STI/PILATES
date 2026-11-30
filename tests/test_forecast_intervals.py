@@ -37,6 +37,10 @@ def _make_cfg(tmp_path: Path, **overrides: Any) -> PilatesConfig:
                 },
                 **overrides.pop("run", {}),
             },
+            "atlas": {
+                "enforce_step_alignment": True,
+                **overrides.pop("atlas", {}),
+            },
             **overrides,
         },
     )
@@ -94,6 +98,22 @@ def test_atlas_step_alignment_validator_rejects_2050_and_suggests_2051(
     with pytest.raises(ValueError, match="2047 -> 2050") as exc_info:
         _make_cfg(tmp_path, run={"end_year": 2050})
     assert "2051" in str(exc_info.value)
+
+
+def test_atlas_step_alignment_2010_bridge_suggests_base_bridge_end_year(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="base_bridge_end_year"):
+        _make_cfg(tmp_path, run={"start_year": 2010, "end_year": 2023})
+
+
+def test_atlas_rejects_unimplemented_exogenous_fleet_init_mode(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(
+        ValueError, match="fleet_init_mode='exogenous' is not yet implemented"
+    ):
+        _make_cfg(tmp_path, atlas={"fleet_init_mode": "exogenous"})
 
 
 def test_atlas_step_alignment_can_be_disabled(tmp_path: Path) -> None:

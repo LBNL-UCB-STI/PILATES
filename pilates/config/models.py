@@ -576,6 +576,14 @@ class AtlasConfig(BaseModel):
         ),
     )
 
+    @model_validator(mode="after")
+    def reject_unimplemented_fleet_init_mode(self) -> "AtlasConfig":
+        if self.fleet_init_mode == "exogenous":
+            raise ValueError(
+                "fleet_init_mode='exogenous' is not yet implemented; use 'atlas_synthesize'"
+            )
+        return self
+
 
 # =============================================================================
 # POSTPROCESSING CONFIGURATION
@@ -715,21 +723,35 @@ class PilatesConfig(BaseModel):
             for iv in self.forecast_intervals():
                 span = iv.forecast_year - iv.start_year
                 if span % step_years != 0:
-                    rem = span % step_years
-                    lower = self.run.end_year - rem
-                    upper = lower + step_years
-                    suggestions = [
-                        y
-                        for y in (lower, upper, upper + step_years)
-                        if y > iv.start_year
-                    ]
+                    if iv.forecast_year == self.run.end_year and iv.start_year != 2010:
+                        rem = span % step_years
+                        lower = self.run.end_year - rem
+                        upper = lower + step_years
+                        suggestions = [
+                            y
+                            for y in (lower, upper, upper + step_years)
+                            if y > iv.start_year
+                        ]
+                        remediation = (
+                            f"Consider setting run.end_year to one of {suggestions} "
+                            "(or set atlas.enforce_step_alignment=false)."
+                        )
+                    elif iv.start_year == 2010:
+                        remediation = (
+                            "Consider adjusting run.base_bridge_end_year or "
+                            "atlas.step_years (or set atlas.enforce_step_alignment=false)."
+                        )
+                    else:
+                        remediation = (
+                            "Consider adjusting run.travel_model_freq or "
+                            "atlas.step_years (or set atlas.enforce_step_alignment=false)."
+                        )
                     raise ValueError(
                         f"ATLAS step alignment error on interval "
                         f"{iv.start_year} -> {iv.forecast_year}: "
                         f"span ({span} years) is not divisible by "
                         f"atlas.step_years={step_years}. "
-                        f"Consider setting run.end_year to one of {suggestions} "
-                        f"(or set atlas.enforce_step_alignment=false)."
+                        f"{remediation}"
                     )
         return self
 

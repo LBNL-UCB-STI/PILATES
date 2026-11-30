@@ -26,7 +26,7 @@ from pilates.workflows.artifact_keys import (
     ASIM_PERSONS_IN,
 )
 from tests.workflow_contract_harness import build_settings as _build_settings
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 
 
 def _write_file(path: Path, content: bytes = b"x") -> None:
@@ -60,10 +60,7 @@ def test_activitysim_pre_post_with_stubbed_runner(monkeypatch, tmp_path: Path) -
     settings.state_file_loc = str(tmp_path / "state.yaml")
 
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
-    state.current_year = settings.run.start_year
-    state.forecast_year = settings.run.start_year
-    state.current_inner_iter = 0
+    state = StepScope.from_settings(settings)
 
     beam_skims = (
         Path(workspace.get_beam_mutable_data_dir())
@@ -252,7 +249,6 @@ def test_activitysim_pre_post_with_stubbed_runner(monkeypatch, tmp_path: Path) -
         postprocess_outputs.processed_output_hashes["asim_input_land_use_csv_archived"]
         == "hash_land_use"
     )
-    assert state.sub_stage_progress == "postprocessor"
 
 
 def test_activitysim_postprocess_archives_omx_when_zarr_was_not_a_run_input(
@@ -267,10 +263,7 @@ def test_activitysim_postprocess_archives_omx_when_zarr_was_not_a_run_input(
     settings.state_file_loc = str(tmp_path / "state.yaml")
 
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
-    state.current_year = settings.run.start_year
-    state.forecast_year = settings.run.start_year
-    state.current_inner_iter = 0
+    state = StepScope.from_settings(settings)
 
     asim_data_dir = Path(workspace.get_asim_mutable_data_dir())
     _write_csv(asim_data_dir / "households.csv", pd.DataFrame({"household_id": [1]}))
@@ -344,10 +337,7 @@ def test_activitysim_postprocess_rehydrates_existing_iteration_outputs(
     settings.state_file_loc = str(tmp_path / "state.yaml")
 
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
-    state.current_year = settings.run.start_year
-    state.forecast_year = settings.run.start_year
-    state.current_inner_iter = 0
+    state = StepScope.from_settings(settings)
 
     iteration_dir = (
         Path(workspace.get_asim_output_dir())
@@ -424,10 +414,7 @@ def test_activitysim_postprocess_archives_native_semantic_keys_to_table_stems(
     settings.replanning_enabled = False
     settings.state_file_loc = str(tmp_path / "state.yaml")
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
-    state.current_year = settings.run.start_year
-    state.forecast_year = settings.run.start_year
-    state.current_inner_iter = 0
+    state = StepScope.from_settings(settings)
 
     raw_dir = Path(workspace.get_asim_output_dir()) / "native-raw"
     households = raw_dir / "households.parquet"

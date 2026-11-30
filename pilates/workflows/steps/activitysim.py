@@ -99,11 +99,6 @@ def _land_use_enabled(state: object, *, settings: PilatesConfig | None = None) -
             settings = None
     if settings is not None:
         return is_land_use_enabled(settings)
-    is_enabled = getattr(state, "is_enabled", None)
-    if callable(is_enabled):
-        stage_enum = getattr(state, "Stage", None)
-        land_use_stage = getattr(stage_enum, "land_use", "land_use")
-        return bool(is_enabled(land_use_stage))
     return False
 
 

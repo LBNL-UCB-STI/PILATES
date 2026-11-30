@@ -238,15 +238,7 @@ def _prepare_run_context(
         settings = parse_args_and_settings()
     ensure_runtime_flags_initialized(settings)
     if state is None:
-        intervals = settings.forecast_intervals()
-        first_fy = intervals[0].forecast_year if intervals else settings.run.start_year
-        state = StepScope(
-            start_year=settings.run.start_year,
-            year=settings.run.start_year,
-            forecast_year=first_fy,
-            iteration=0,
-            full_settings=settings,
-        )
+        state = StepScope.from_settings(settings)
     set_run_failure_context(settings=settings, state=state)
 
     _log_local_storage_info()

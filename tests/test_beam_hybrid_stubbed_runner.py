@@ -17,7 +17,7 @@ from pilates.beam.outputs import BeamRunOutputs
 from pilates.beam.postprocessor import BeamPostprocessor
 from pilates.workspace import Workspace
 from tests.workflow_contract_harness import build_settings as _build_settings
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 
 
 def _write_file(path: Path, content: bytes = b"x") -> None:
@@ -40,8 +40,7 @@ def test_beam_postprocess_hybrid_orchestrates_stubbed_runner_outputs(
     settings = _build_settings(tmp_path)
     settings.state_file_loc = str(tmp_path / "state.yaml")
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
-    state.current_inner_iter = 0
+    state = StepScope.from_settings(settings)
 
     beam_output_dir = Path(workspace.get_beam_output_dir())
     beam_output_dir.mkdir(parents=True, exist_ok=True)
@@ -181,13 +180,12 @@ def test_beam_postprocess_hybrid_orchestrates_stubbed_runner_outputs(
     assert "final_skims_omx" in output_keys
     assert outputs.zarr_skims == expected_output_zarr
     assert outputs.final_skims_omx == final_omx
-    assert state.sub_stage_progress == "postprocessor"
 
 
 def test_beam_postprocess_rejects_non_typed_run_outputs(tmp_path: Path) -> None:
     settings = _build_settings(tmp_path)
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
+    state = StepScope.from_settings(settings)
     postprocessor = BeamPostprocessor("beam", state)
 
     with pytest.raises(TypeError, match="BeamRunOutputs"):
@@ -200,8 +198,7 @@ def test_beam_postprocess_activitysim_missing_raw_skims_has_specific_error(
     settings = _build_settings(tmp_path)
     settings.state_file_loc = str(tmp_path / "state.yaml")
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
-    state.current_inner_iter = 0
+    state = StepScope.from_settings(settings)
 
     beam_output_dir = Path(workspace.get_beam_output_dir())
     beam_output_dir.mkdir(parents=True, exist_ok=True)
@@ -259,8 +256,7 @@ def test_beam_postprocess_prefers_explicit_zarr_skims_input_when_local_target_mi
     settings.run.models.vehicle_ownership = None
     settings.state_file_loc = str(tmp_path / "state.yaml")
     workspace = Workspace(settings, output_path=str(tmp_path), folder_name="run")
-    state = WorkflowState.from_settings(settings)
-    state.current_inner_iter = 0
+    state = StepScope.from_settings(settings)
 
     beam_output_dir = Path(workspace.get_beam_output_dir())
     beam_output_dir.mkdir(parents=True, exist_ok=True)

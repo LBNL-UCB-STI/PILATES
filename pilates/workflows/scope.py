@@ -110,18 +110,26 @@ def _iteration_value(state: object) -> int:
     return 0
 
 
-def requires_prior_beam_skim_handoff(*, settings: SettingsLike, state: object) -> bool:
-    """Whether this invocation must consume a prior BEAM-produced OMX skim.
-
-    The start-year, first-iteration invocation is bootstrap: it may use the
-    configured initial skim. Every later BEAM frontier instead requires the
-    explicit producer handoff, including restart hydration.
-    """
-    from pilates.utils.io import get_traffic_assignment_model
+def effective_supply_demand_iterations(
+    settings: SettingsLike, iteration: int = 0
+) -> int:
+    """Return supply-demand iteration count after applying BEAM-only clamping."""
     from pilates.utils.settings_helper import get as get_setting
 
-    if get_traffic_assignment_model(settings) != "beam":
-        return False
+    raw_iters = get_setting(settings, "run.supply_demand_iters", 1)
+    configured_iters = int(raw_iters) if raw_iters is not None else 1
+    run_models = get_setting(settings, "run.models", None)
+    if (
+        run_models is not None
+        and run_models.activity_demand is None
+        and configured_iters > 1
+    ):
+        return max(1, int(iteration) + 1)
+    return configured_iters
+
+
+def _is_past_bootstrap_frontier(settings: SettingsLike, state: object) -> bool:
+    from pilates.utils.settings_helper import get as get_setting
 
     frontier_year = _frontier_year(state)
     start_year = get_setting(settings, "run.start_year")
@@ -133,6 +141,20 @@ def requires_prior_beam_skim_handoff(*, settings: SettingsLike, state: object) -
     ):
         return True
     return iteration > 0
+
+
+def requires_prior_beam_skim_handoff(*, settings: SettingsLike, state: object) -> bool:
+    """Whether this invocation must consume a prior BEAM-produced OMX skim.
+
+    The start-year, first-iteration invocation is bootstrap: it may use the
+    configured initial skim. Every later BEAM frontier instead requires the
+    explicit producer handoff, including restart hydration.
+    """
+    from pilates.utils.io import get_traffic_assignment_model
+
+    if get_traffic_assignment_model(settings) != "beam":
+        return False
+    return _is_past_bootstrap_frontier(settings, state)
 
 
 def requires_prior_beam_linkstats_handoff(
@@ -152,14 +174,4 @@ def requires_prior_beam_linkstats_handoff(
         return False
     if model is None and get_setting(settings, "beam") is None:
         return False
-
-    frontier_year = _frontier_year(state)
-    start_year = get_setting(settings, "run.start_year")
-    iteration = _iteration_value(state)
-    if (
-        start_year is not None
-        and frontier_year is not None
-        and frontier_year > start_year
-    ):
-        return True
-    return iteration > 0
+    return _is_past_bootstrap_frontier(settings, state)

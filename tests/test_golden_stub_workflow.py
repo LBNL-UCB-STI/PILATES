@@ -1262,9 +1262,11 @@ def _legacy_golden_stub_workflow_stage_contract_with_real_consist(
 
 def test_golden_stub_workflow_uses_direct_native_stage_contracts() -> None:
     """The golden harness follows the same native execution boundary as the matrix."""
+    from pilates.workflows.orchestrator import _execute_atlas_subyear
+
     for stage in (
         run_land_use_stage,
-        run_vehicle_ownership_stage,
+        _execute_atlas_subyear,
         run_activity_demand_phase,
         run_traffic_assignment_phase,
     ):

@@ -47,7 +47,6 @@ from pilates.workflows.artifact_keys import (
     LINKSTATS_WARMSTART,
 )
 from pilates.config.models import PilatesConfig
-from pilates.workflows.state import WorkflowState
 from tests.conftest import (
     ConformingTestWorkspace,
     make_conforming_settings,
@@ -1120,7 +1119,7 @@ def test_main_logs_restart_instructions_on_failure(tmp_path, monkeypatch, caplog
     state = StateStub()
 
     monkeypatch.setattr(run_module, "parse_args_and_settings", lambda: settings)
-    monkeypatch.setattr(run_module.WorkflowState, "from_settings", lambda _s: state)
+    monkeypatch.setattr(run_module.StepScope, "from_settings", lambda _s: state)
     monkeypatch.setattr(run_module, "_log_local_storage_info", lambda: None)
     monkeypatch.setattr(
         run_module,
@@ -1235,7 +1234,7 @@ def test_main_enables_external_paths_for_archive_to_local_tracker_topology(
         return TraceCapableTrackerStub()
 
     monkeypatch.setattr(run_module, "parse_args_and_settings", lambda: settings)
-    monkeypatch.setattr(run_module.WorkflowState, "from_settings", lambda _s: state)
+    monkeypatch.setattr(run_module.StepScope, "from_settings", lambda _s: state)
     monkeypatch.setattr(run_module, "_log_local_storage_info", lambda: None)
     monkeypatch.setattr(
         run_module,
@@ -1651,7 +1650,7 @@ class _OuterAdmissionState:
         return iter((2020,) if self._run_models else ())
 
     def should_run(self, stage) -> bool:
-        return self._run_models and stage == WorkflowState.Stage.land_use
+        return self._run_models and stage == "land_use"
 
     def complete_step(self, _stage) -> None:
         return None
@@ -1834,6 +1833,7 @@ def test_main_ordinary_resume_skips_admission_and_seeds_coupler(
     """Ordinary resume has no bootstrap datastore to admit."""
     events: list[str] = []
     prepared = _prepared_outer_admission_run(tmp_path, is_restart_run=True)
+    prepared.workspace.expected_prefix_steps = 1
 
     monkeypatch.setattr(run_module, "_prepare_run_context", lambda **_kwargs: prepared)
     monkeypatch.setattr(
