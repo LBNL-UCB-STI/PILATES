@@ -1375,10 +1375,16 @@ class ActivitysimPostprocessor(GenericPostprocessor):
                 filtered = chunk_df.loc[keep_mask]
                 if not filtered.empty:
                     writer.write_table(
-                        pa.Table.from_pandas(filtered, schema=prior_schema)
+                        pa.Table.from_pandas(
+                            filtered, schema=prior_schema, preserve_index=True
+                        )
                     )
             if not new_df.empty:
-                writer.write_table(pa.Table.from_pandas(new_df, schema=prior_schema))
+                writer.write_table(
+                    pa.Table.from_pandas(
+                        new_df, schema=prior_schema, preserve_index=True
+                    )
+                )
         os.replace(tmp_target, target_path)
         return file_sha256(target_path)
 
