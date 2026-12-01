@@ -1182,7 +1182,6 @@ def _render_checklist(
         ## Documentation
 
         - [ ] Update `docs/extend/adding_a_model.md` and related contributor docs if the integration pattern differs.
-        - [ ] Update `docs-internal/consist_migration_checklist.md` if this touches migration work items.
         """
         ).strip()
         + "\n"

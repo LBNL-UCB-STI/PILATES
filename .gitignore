@@ -125,6 +125,9 @@ hpc/run-notifications.env
 .superpowers/
 docs/superpowers/
 
+# Internal documentation
+docs-internal/
+
 # Local generated artifacts and scratch outputs
 tests/tmp/
 pilates/generated/
