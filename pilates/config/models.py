@@ -7,6 +7,7 @@ Consist-specific identity and facet mapping lives in pilates.workflows.consist_m
 
 import argparse
 import copy
+from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
@@ -68,6 +69,14 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
+@dataclass(frozen=True, slots=True)
+class ForecastInterval:
+    """Half-open ``(start_year, forecast_year]`` simulation interval."""
+
+    start_year: int
+    forecast_year: int
+
+
 class ModelSelection(BaseModel):
     """Which models are enabled for this run."""
 
@@ -95,6 +104,9 @@ class RunConfig(BaseModel):
     scenario: str = Field(..., description="Scenario name")
     start_year: int = Field(..., description="First simulation year", ge=1900, le=2100)
     end_year: int = Field(..., description="Final simulation year", ge=1900, le=2100)
+    base_bridge_end_year: Optional[int] = Field(
+        2017, description="Historical bridge target when start_year == 2010"
+    )
     use_stubs: bool = Field(
         False,
         description="Whether to substitute stub models for containers -- used for testing",
@@ -560,6 +572,26 @@ class AtlasConfig(BaseModel):
     taxfactor: int = Field(1, description="Tax credit incentive: 0=NO, 1=YES")
     discIncent: int = Field(0, description="Discount incentive: 0=NO, 1=YES")
     command_template: str = Field(..., description="Command template")
+    fleet_init_mode: Literal["atlas_synthesize", "exogenous"] = "atlas_synthesize"
+    exogenous_vehicles_path: Optional[str] = None
+    step_years: int = Field(
+        2, ge=1, description="ATLAS evolution step cadence in years"
+    )
+    enforce_step_alignment: bool = Field(
+        True,
+        description=(
+            "Require (forecast_year - start_year) % step_years == 0 on every "
+            "interval when UrbanSim + ATLAS run together"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def reject_unimplemented_fleet_init_mode(self) -> "AtlasConfig":
+        if self.fleet_init_mode == "exogenous":
+            raise ValueError(
+                "fleet_init_mode='exogenous' is not yet implemented; use 'atlas_synthesize'"
+            )
+        return self
 
 
 # =============================================================================
@@ -690,7 +722,80 @@ class PilatesConfig(BaseModel):
         if self.run.models.travel == "beam" and not self.beam:
             raise ValueError("travel model is enabled but beam config is missing")
         self._sync_runtime_flags()
+        if (
+            self.run.models.land_use == "urbansim"
+            and self.run.models.vehicle_ownership == "atlas"
+            and self.atlas is not None
+            and self.atlas.enforce_step_alignment
+        ):
+            step_years = self.atlas.step_years
+            for iv in self.forecast_intervals():
+                span = iv.forecast_year - iv.start_year
+                if span % step_years != 0:
+                    if iv.forecast_year == self.run.end_year and iv.start_year != 2010:
+                        rem = span % step_years
+                        lower = self.run.end_year - rem
+                        upper = lower + step_years
+                        suggestions = [
+                            y
+                            for y in (lower, upper, upper + step_years)
+                            if y > iv.start_year
+                        ]
+                        remediation = (
+                            f"Consider setting run.end_year to one of {suggestions} "
+                            "(or set atlas.enforce_step_alignment=false)."
+                        )
+                    elif iv.start_year == 2010:
+                        remediation = (
+                            "Consider adjusting run.base_bridge_end_year or "
+                            "atlas.step_years (or set atlas.enforce_step_alignment=false)."
+                        )
+                    else:
+                        remediation = (
+                            "Consider adjusting run.travel_model_freq or "
+                            "atlas.step_years (or set atlas.enforce_step_alignment=false)."
+                        )
+                    raise ValueError(
+                        f"ATLAS step alignment error on interval "
+                        f"{iv.start_year} -> {iv.forecast_year}: "
+                        f"span ({span} years) is not divisible by "
+                        f"atlas.step_years={step_years}. "
+                        f"{remediation}"
+                    )
         return self
+
+    def forecast_intervals(self) -> tuple[ForecastInterval, ...]:
+        """Compute ordered ``(start_year, forecast_year)`` simulation intervals."""
+        if self.run.start_year > self.run.end_year:
+            return ()
+        if self.run.max_year_intervals is not None and self.run.max_year_intervals <= 0:
+            return ()
+
+        if self.run.models.land_use is None:
+            return (ForecastInterval(self.run.start_year, self.run.start_year),)
+
+        intervals: list[ForecastInterval] = []
+        t = self.run.start_year
+        while t < self.run.end_year:
+            if (
+                self.run.max_year_intervals is not None
+                and len(intervals) >= self.run.max_year_intervals
+            ):
+                break
+            bridge_end = self.run.base_bridge_end_year
+            step = (
+                bridge_end - 2010
+                if (t == 2010 and bridge_end is not None and bridge_end > 2010)
+                else self.run.travel_model_freq
+            )
+            if step <= 0:
+                break
+            fy = min(t + step, self.run.end_year)
+            if fy <= t:
+                break
+            intervals.append(ForecastInterval(t, fy))
+            t = fy
+        return tuple(intervals)
 
     def model_copy(
         self,

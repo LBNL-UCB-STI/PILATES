@@ -21,7 +21,7 @@ from pilates.workflows.contracts import (
     StepDefinition,
 )
 from pilates.workflows.sim_state import ArtifactRef, SimState
-from pilates.workflows.state_helpers import resolve_forecast_year
+from pilates.workflows.scope import resolve_forecast_year
 from pilates.workflows.steps.shared import (
     _build_step_call_inputs,
     _metadata_cache_options,
@@ -90,9 +90,21 @@ def _postprocessing_output_paths(
 )
 @require_runtime_kwargs("settings", "state", "workspace")
 def _postprocessing_callable(
-    *, settings: PilatesConfig, state: Any, workspace: Workspace, **kwargs: Any
+    *,
+    settings: PilatesConfig,
+    state: Any,
+    workspace: Workspace,
+    events_parquet: Path | str | None = None,
+    network: Path | str | None = None,
+    linkstats: Path | str | None = None,
+    households: Path | str | None = None,
+    persons: Path | str | None = None,
+    plans: Path | str | None = None,
+    tours: Path | str | None = None,
+    trips: Path | str | None = None,
+    usim_datastore: Path | str | None = None,
+    **_: Any,
 ) -> None:
-    del kwargs
     if get_setting(settings, "postprocessing") is not None:
         from pilates.postprocessing.postprocessor import (
             copy_outputs_to_mep,
@@ -116,8 +128,24 @@ def _postprocessing_callable(
             year,
             iter_idx,
             output_path=inexus_target,
+            events_path=events_parquet,
+            households_path=households,
+            persons_path=persons,
+            tours_path=tours,
+            trips_path=trips,
         )
-        copy_outputs_to_mep(settings, year, iter_idx, workspace)
+        copy_outputs_to_mep(
+            settings,
+            year,
+            iter_idx,
+            workspace,
+            network_path=network,
+            linkstats_path=linkstats,
+            households_path=households,
+            persons_path=persons,
+            plans_path=plans,
+            usim_datastore_path=usim_datastore,
+        )
 
 
 def _resolve_postprocessing_inputs(

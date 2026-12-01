@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     Any,
     ClassVar,
-    Dict,
     List,
     Literal,
     Mapping,
@@ -15,18 +14,13 @@ from typing import (
     Protocol,
     TYPE_CHECKING,
     Tuple,
-    Type,
     TypeVar,
-    Union,
-    get_args,
-    get_origin,
 )
 
 if TYPE_CHECKING:
     from pilates.config import PilatesConfig
     from pilates.workspace import Workspace
-    from pilates.workflows.orchestrator import AtlasSubState
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
 
 StepOutputsT = TypeVar("StepOutputsT")
 logger = logging.getLogger(__name__)
@@ -74,7 +68,7 @@ class ValidationContext:
     """
 
     settings: Optional["PilatesConfig"] = None
-    state: Optional["WorkflowState | AtlasSubState"] = None
+    state: Optional["StepScope | Any"] = None
     workspace: Optional["Workspace"] = None
     step_name: Optional[str] = None
     upstream_outputs: Mapping[str, Any] = field(default_factory=dict)
@@ -104,128 +98,6 @@ class OutputValidator(Protocol):
         """
 
         ...
-
-
-def _serialize_value(value: Any) -> Any:
-    """
-    Convert Path-like values into YAML-safe primitives.
-
-    Parameters
-    ----------
-    value : Any
-        Value to serialize.
-
-    Returns
-    -------
-    Any
-        Serialized value suitable for YAML.
-    """
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, dict):
-        return {key: _serialize_value(val) for key, val in value.items()}
-    if isinstance(value, list):
-        return [_serialize_value(val) for val in value]
-    return value
-
-
-def serialize_step_outputs(outputs: Any) -> Dict[str, Any]:
-    """
-    Serialize a StepOutputs dataclass to primitives for the manifest.
-
-    Parameters
-    ----------
-    outputs : Any
-        Step outputs dataclass instance.
-
-    Returns
-    -------
-    dict
-        YAML-serializable payload.
-    """
-    data = asdict(outputs)
-    return _serialize_value(data)
-
-
-def _is_optional_path_type(field_type: Any) -> bool:
-    """
-    Check whether a type annotation represents Optional[Path].
-
-    Parameters
-    ----------
-    field_type : Any
-        Type annotation to inspect.
-
-    Returns
-    -------
-    bool
-        True if the annotation matches Optional[Path].
-    """
-    origin = get_origin(field_type)
-    if origin is None:
-        return False
-    if origin is Union:
-        args = get_args(field_type)
-        return len(args) == 2 and Path in args and type(None) in args
-    return False
-
-
-def _is_dict_path_type(field_type: Any) -> bool:
-    """
-    Check whether a type annotation represents Dict[str, Path].
-
-    Parameters
-    ----------
-    field_type : Any
-        Type annotation to inspect.
-
-    Returns
-    -------
-    bool
-        True if the annotation matches Dict[str, Path].
-    """
-    origin = get_origin(field_type)
-    if origin not in (dict, Dict):
-        return False
-    args = get_args(field_type)
-    return len(args) == 2 and args[1] is Path
-
-
-def deserialize_step_outputs(
-    output_class: Type[StepOutputsT],
-    data: Mapping[str, Any],
-) -> StepOutputsT:
-    """
-    Reconstruct a StepOutputs dataclass from manifest data.
-
-    Parameters
-    ----------
-    output_class : type
-        Dataclass type to instantiate.
-    data : mapping
-        Serialized manifest entry.
-
-    Returns
-    -------
-    StepOutputsT
-        Reconstructed StepOutputs instance.
-    """
-    kwargs: Dict[str, Any] = {}
-    for output_field in fields(output_class):
-        if output_field.name not in data:
-            continue
-        value = data[output_field.name]
-        if value is None:
-            kwargs[output_field.name] = None
-            continue
-        if output_field.type is Path or _is_optional_path_type(output_field.type):
-            kwargs[output_field.name] = Path(value)
-            continue
-        if _is_dict_path_type(output_field.type):
-            kwargs[output_field.name] = {key: Path(val) for key, val in value.items()}
-            continue
-        kwargs[output_field.name] = value
-    return output_class(**kwargs)
 
 
 class StepOutputsBase:

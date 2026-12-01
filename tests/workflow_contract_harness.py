@@ -11,7 +11,6 @@ import pandas as pd
 import yaml
 
 from pilates.config import load_config
-from pilates.runtime.context import WorkflowRuntimeContext
 
 
 class FakeTracker:
@@ -191,12 +190,14 @@ def _test_run_context(*, model: Any, fn_kwargs: dict[str, Any]) -> SimpleNamespa
 
 def build_runtime_context(
     *, settings: Any, state: Any, workspace: Any
-) -> WorkflowRuntimeContext:
+) -> SimpleNamespace:
     """Build the explicit runtime context expected by stage entrypoints."""
-    return WorkflowRuntimeContext.from_parts(
+    return SimpleNamespace(
         settings=settings,
         state=state,
         workspace=workspace,
+        on_archive_commit=workspace.on_archive_commit,
+        expected_prefix_steps=workspace.expected_prefix_steps,
     )
 
 
@@ -275,6 +276,7 @@ def build_settings(tmp_path: Any) -> Any:
             "basedir": "/atlas",
             "codedir": "/atlas/code",
             "command_template": "atlas {0}",
+            "enforce_step_alignment": False,
         },
         "activitysim": {
             "local_input_folder": "activitysim/input",

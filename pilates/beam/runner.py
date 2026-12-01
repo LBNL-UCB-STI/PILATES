@@ -26,7 +26,7 @@ from pilates.workflows.artifact_keys import (
     FINAL_SKIMS_OMX,
 )
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 from pilates.utils.settings_helper import get as get_setting
 
 logger = logging.getLogger(__name__)
@@ -346,7 +346,7 @@ class BeamRunner(GenericRunner):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 
@@ -723,7 +723,7 @@ class BeamRunner(GenericRunner):
 
 
 def beam_full_skim_output_paths(
-    settings: PilatesConfig, state: "WorkflowState", workspace: Workspace
+    settings: PilatesConfig, state: "StepScope", workspace: Workspace
 ) -> Dict[str, Path]:
     """
     Resolve expected output paths for BEAM's ``FullSkimsCreatorApp`` step.
@@ -795,7 +795,7 @@ class BeamFullSkimRunner(GenericRunner):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 

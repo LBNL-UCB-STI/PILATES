@@ -5,8 +5,10 @@ from pathlib import Path
 
 from consist.digest import file_sha256
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import os
-from typing import Tuple, Optional, Dict, Any
+from typing import Tuple, Optional, Dict, Any, Mapping
 
 from pilates.config import PilatesConfig
 from pilates.activitysim.outputs import (
@@ -25,10 +27,10 @@ from pilates.activitysim.runner import (
     asim_staged_input_paths,
 )
 from pilates.workflows.artifact_keys import USIM_DATASTORE_H5, ZARR_SKIMS
+from pilates.utils.io import is_land_use_enabled
 from pilates.utils.settings_helper import get as get_setting
-from pilates.workflows.state_helpers import resolve_forecast_year
+from pilates.workflows.scope import StepScope, resolve_forecast_year
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
 
 logger = logging.getLogger(__name__)
 
@@ -154,13 +156,16 @@ def restore_atlas_household_cars(
     *,
     households_output_path: Path,
     households_input_path: Path,
+    allow_subsample: bool = False,
 ) -> str:
     """Restore ATLAS-owned ``cars`` into ActivitySim's final households table.
 
     ActivitySim can retain a historical ``auto_ownership`` column even when its
     ownership model is disabled.  The input table is the authoritative handoff
     from ATLAS, so require an exact household-id match and preserve the stale
-    ActivitySim column separately for diagnostics.
+    ActivitySim column separately for diagnostics.  When ``allow_subsample`` is
+    True (e.g., ``iteration > 0`` with ``replan_hh_samp_size > 0``), output
+    households may be a strict subset of input households.
     """
 
     output_households = _household_index(
@@ -176,7 +181,11 @@ def restore_atlas_household_cars(
         )
 
     missing_from_input = output_households.index.difference(input_households.index)
-    missing_from_output = input_households.index.difference(output_households.index)
+    missing_from_output = (
+        pd.Index([])
+        if allow_subsample
+        else input_households.index.difference(output_households.index)
+    )
     if len(missing_from_input) or len(missing_from_output):
         raise ValueError(
             "ATLAS household cars handoff requires exact household-id coverage; "
@@ -209,7 +218,7 @@ def restore_atlas_household_cars(
 
 def _activitysim_iteration_output_paths(
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> Dict[str, str]:
     year = getattr(state, "year", getattr(state, "current_year", None))
@@ -228,7 +237,7 @@ def _activitysim_iteration_output_paths(
 
 
 def _activitysim_archived_input_paths(
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> Dict[str, str]:
     year = getattr(state, "forecast_year", None)
@@ -254,7 +263,7 @@ def _activitysim_archived_input_paths(
 def _next_iter_usim_input_store_path(
     settings: PilatesConfig,
     workspace: Workspace,
-    state: WorkflowState,
+    state: StepScope,
 ) -> Optional[str]:
     """Path of the canonical USIM input store that the asim postprocess writes
     the merged next-iteration input to.
@@ -275,7 +284,7 @@ def _next_iter_usim_input_store_path(
 def _load_asim_outputs(
     settings,
     workspace: Workspace,
-    state: WorkflowState,
+    state: StepScope,
     fallback_dir: Optional[str] = None,
     raw_outputs: Optional[ActivitySimRunOutputs] = None,
 ):
@@ -424,7 +433,7 @@ def _detect_h5_prefix(
 
 def _prepare_updated_tables(
     settings,
-    state: WorkflowState,
+    state: StepScope,
     asim_output_dict,
     tables_updated_by_asim,
     population_source_store_path: str,
@@ -717,7 +726,7 @@ def _prepare_updated_tables(
 
 def create_usim_input_data(
     settings,
-    state: WorkflowState,
+    state: StepScope,
     asim_output_dict,
     tables_updated_by_asim,
     asim_source_paths: list,
@@ -1055,7 +1064,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
 
     @staticmethod
     def declared_expected_inputs(
-        settings: PilatesConfig, state: "WorkflowState", workspace: Workspace
+        settings: PilatesConfig, state: "StepScope", workspace: Workspace
     ) -> Dict[str, Any]:
         """
         Declare the input paths/artifacts this postprocessor expects without
@@ -1072,7 +1081,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 
@@ -1084,6 +1093,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         current_input_h5_path: Optional[str] = None,
         households_asim_input_path: Optional[str] = None,
         base_input_h5_path: Optional[str] = None,
+        prior_demand_outputs: Optional[Mapping[str, str]] = None,
     ) -> ActivitySimPostprocessOutputs:
         if not isinstance(raw_outputs, ActivitySimRunOutputs):
             raise TypeError(
@@ -1101,6 +1111,8 @@ class ActivitysimPostprocessor(GenericPostprocessor):
             )
         if base_input_h5_path is not None:
             postprocess_kwargs["base_input_h5_path"] = base_input_h5_path
+        if prior_demand_outputs is not None:
+            postprocess_kwargs["prior_demand_outputs"] = prior_demand_outputs
         return self._postprocess(
             raw_outputs,
             workspace,
@@ -1202,7 +1214,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         current_input_h5_path: Optional[str],
         base_input_h5_path: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str]]:
-        if not self.state.is_enabled(WorkflowState.Stage.land_use):
+        if not is_land_use_enabled(settings):
             return None, None
         if not population_source_h5_path:
             raise ValueError(
@@ -1260,6 +1272,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         content_hash_map: Dict[str, str],
         processed_outputs: Dict[str, str],
         processed_output_hashes: Dict[str, str],
+        allow_subsample: bool = False,
     ) -> None:
         source = os.path.abspath(str(path))
         clean_name = re.sub(r"_asim_out_temp$", "", short_name)
@@ -1284,6 +1297,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
             content_hash = restore_atlas_household_cars(
                 households_output_path=Path(target),
                 households_input_path=atlas_households_input_path,
+                allow_subsample=allow_subsample,
             )
             processed_outputs[output_key] = target
             processed_output_hashes[output_key] = content_hash
@@ -1317,6 +1331,74 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         if content_hash:
             processed_output_hashes[output_key] = content_hash
 
+    @staticmethod
+    def _extract_replanned_household_ids(households_path: Path) -> set[Any]:
+        schema_names = set(pq.read_schema(households_path).names)
+        hh_df = pd.read_parquet(
+            households_path,
+            columns=["household_id"] if "household_id" in schema_names else [],
+        )
+        if "household_id" in hh_df.columns:
+            return set(hh_df["household_id"].dropna().tolist())
+        return set(hh_df.index.dropna().tolist())
+
+    @staticmethod
+    def _merge_subsample_table_by_household_id(
+        *,
+        prior_path: Path,
+        target_path: Path,
+        replanned_hh_ids: set[Any],
+        output_key: str,
+    ) -> str:
+        if not replanned_hh_ids:
+            return file_sha256(target_path)
+
+        pf = pq.ParquetFile(prior_path)
+        prior_schema = pf.schema_arrow
+        if (
+            output_key != "households_asim_out"
+            and "household_id" not in prior_schema.names
+        ):
+            raise ValueError(
+                f"Subsample merge for {output_key} requires 'household_id' column in {prior_path}"
+            )
+
+        new_df = pd.read_parquet(target_path)
+        tmp_target = target_path.with_suffix(".parquet.tmp")
+        writer: Optional[pq.ParquetWriter] = None
+        writer_schema: Optional[pa.Schema] = None
+        try:
+            for batch in pf.iter_batches(batch_size=262_144):
+                chunk_df = batch.to_pandas()
+                if "household_id" in chunk_df.columns:
+                    keep_mask = ~chunk_df["household_id"].isin(replanned_hh_ids)
+                else:
+                    keep_mask = ~chunk_df.index.isin(replanned_hh_ids)
+                filtered = chunk_df.loc[keep_mask]
+                if not filtered.empty:
+                    table = pa.Table.from_pandas(filtered, preserve_index=True)
+                    if writer is None:
+                        writer_schema = table.schema
+                        writer = pq.ParquetWriter(tmp_target, writer_schema)
+                    elif table.schema != writer_schema:
+                        table = table.cast(writer_schema)
+                    writer.write_table(table)
+            if not new_df.empty:
+                table = pa.Table.from_pandas(new_df, preserve_index=True)
+                if writer is None:
+                    writer_schema = table.schema
+                    writer = pq.ParquetWriter(tmp_target, writer_schema)
+                elif table.schema != writer_schema:
+                    table = table.cast(writer_schema)
+                writer.write_table(table)
+            if writer is None:
+                writer = pq.ParquetWriter(tmp_target, prior_schema)
+        finally:
+            if writer is not None:
+                writer.close()
+        os.replace(tmp_target, target_path)
+        return file_sha256(target_path)
+
     def _postprocess(
         self,
         raw_outputs: ActivitySimRunOutputs,
@@ -1325,6 +1407,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         current_input_h5_path: Optional[str] = None,
         households_asim_input_path: Optional[str] = None,
         base_input_h5_path: Optional[str] = None,
+        prior_demand_outputs: Optional[Mapping[str, str]] = None,
     ) -> ActivitySimPostprocessOutputs:
         """
         Consolidates all postprocessing steps for ActivitySim.
@@ -1346,7 +1429,7 @@ class ActivitysimPostprocessor(GenericPostprocessor):
         forecast_year = resolve_forecast_year(self.state)
         if forecast_year is None:
             raise RuntimeError(
-                "WorkflowState.forecast_year must be set before ActivitySim postprocess."
+                "StepScope.forecast_year must be set before ActivitySim postprocess."
             )
         replanning_iteration_number = self.state.current_inner_iter
         logger.info(
@@ -1403,6 +1486,11 @@ class ActivitysimPostprocessor(GenericPostprocessor):
             )
         )
 
+        replan_samp = int(
+            get_setting(settings, "activitysim.replan_hh_samp_size", 0) or 0
+        )
+        is_subsample = int(replanning_iteration_number or 0) > 0 and replan_samp > 0
+
         for short_name, path in raw_outputs.raw_outputs.items():
             self._archive_single_asim_raw_output(
                 short_name,
@@ -1413,7 +1501,41 @@ class ActivitysimPostprocessor(GenericPostprocessor):
                 content_hash_map,
                 processed_outputs,
                 processed_output_hashes,
+                allow_subsample=is_subsample,
             )
+
+        if is_subsample and prior_demand_outputs:
+            replanned_hh_ids: set[Any] = set()
+            hh_target = processed_outputs.get("households_asim_out")
+            if hh_target is not None and os.path.exists(hh_target):
+                replanned_hh_ids = self._extract_replanned_household_ids(
+                    Path(hh_target)
+                )
+            if replanned_hh_ids:
+                for merge_key in (
+                    "households_asim_out",
+                    "persons_asim_out",
+                    "tours_asim_out",
+                    "trips_asim_out",
+                ):
+                    prior_path_str = prior_demand_outputs.get(merge_key)
+                    target_path_str = processed_outputs.get(merge_key)
+                    if (
+                        prior_path_str
+                        and target_path_str
+                        and os.path.exists(prior_path_str)
+                        and os.path.exists(target_path_str)
+                        and os.path.abspath(prior_path_str)
+                        != os.path.abspath(target_path_str)
+                    ):
+                        processed_output_hashes[merge_key] = (
+                            self._merge_subsample_table_by_household_id(
+                                prior_path=Path(prior_path_str),
+                                target_path=Path(target_path_str),
+                                replanned_hh_ids=replanned_hh_ids,
+                                output_key=merge_key,
+                            )
+                        )
 
         return ActivitySimPostprocessOutputs(
             usim_datastore_h5=Path(usim_datastore_h5) if usim_datastore_h5 else None,

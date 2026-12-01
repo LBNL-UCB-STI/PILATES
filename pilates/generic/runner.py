@@ -25,7 +25,7 @@ from pilates.utils.archive_paths import workspace_storage_roots
 from pilates.utils.settings_helper import get as get_setting
 
 if TYPE_CHECKING:
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
 
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ class GenericRunner(
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         self.model_name = model_name
         self.state = state

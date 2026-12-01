@@ -27,49 +27,32 @@ USIM_INPUT_ARCHIVE_PREFIX = "usim_input_archive_"
 
 # ATLAS
 ATLAS_OUTPUT_DIR = "atlas_output_dir"
-ATLAS_VEHICLES2_INPUT = "atlas_vehicles2_input"
 ATLAS_VEHICLES2_OUTPUT = "atlas_vehicles2_output"
 
 # ActivitySim
-ASIM_MUTABLE_DATA_DIR = "asim_mutable_data_dir"
-ASIM_OUTPUT_DIR = "asim_output_dir"
 ASIM_LAND_USE_IN = "land_use_asim_in"
 ASIM_HOUSEHOLDS_IN = "households_asim_in"
 ASIM_PERSONS_IN = "persons_asim_in"
+ASIM_MAPPED_JOBS = "mapped_jobs"
+ASIM_MAPPED_BLOCKS = "mapped_blocks"
 ASIM_OMX_SKIMS = "omx_skims"
 # ``omx_skims`` is a cross-model semantic role used by UrbanSim, ATLAS, and
 # ActivitySim. ``ASIM_OMX_SKIMS`` remains for compatibility with the existing
 # ActivitySim-oriented name, while ``OMX_SKIMS`` is the preferred generic alias.
 OMX_SKIMS = ASIM_OMX_SKIMS
-ASIM_SHARROW_CACHE_DIR = "asim_sharrow_cache_dir"
 
 # BEAM
-BEAM_OUTPUT_DIR = "beam_output_dir"
-BEAM_MUTABLE_DATA_DIR = "beam_mutable_data_dir"
 BEAM_NETWORK_FINAL = "beam_network_final"
 LINKSTATS = "linkstats"
 BEAM_PLANS_OUT = "beam_plans_out"
 BEAM_OUTPUT_PLANS_XML = "beam_output_plans_xml"
 BEAM_EXPERIENCED_PLANS_XML = "beam_experienced_plans_xml"
 BEAM_OUTPUT_EXPERIENCED_PLANS_XML = "beam_output_experienced_plans_xml"
-BEAM_CONFIG_FILE = "beam_config_file"
-BEAM_R5_OSM_FILE = "beam_r5_osm_file"
 BEAM_PLANS_IN = "plans_beam_in"
 BEAM_HOUSEHOLDS_IN = "households_beam_in"
 BEAM_PERSONS_IN = "persons_beam_in"
 BEAM_VEHICLES_IN = "vehicles_beam_in"
 LINKSTATS_WARMSTART = "linkstats_warmstart"
-BEAM_INPUT_PLANS_ARCHIVED = "beam_input_plans_archived"
-BEAM_INPUT_HOUSEHOLDS_ARCHIVED = "beam_input_households_archived"
-BEAM_INPUT_PERSONS_ARCHIVED = "beam_input_persons_archived"
-BEAM_INPUT_CONFIG_ARCHIVED = "beam_input_config_archived"
-BEAM_INPUT_CONFIG_REFERENCES_ARCHIVED = "beam_input_config_references_archived"
-BEAM_INPUT_VEHICLES_ARCHIVED = "beam_input_vehicles_archived"
-BEAM_INPUT_LINKSTATS_WARMSTART_ARCHIVED = "beam_input_linkstats_warmstart_archived"
-BEAM_INPUT_PLANS_WARMSTART_ARCHIVED = "beam_input_plans_warmstart_archived"
-BEAM_INPUT_EXPERIENCED_PLANS_WARMSTART_ARCHIVED = (
-    "beam_input_experienced_plans_warmstart_archived"
-)
 
 # Cross-model skims
 ZARR_SKIMS = "zarr_skims"

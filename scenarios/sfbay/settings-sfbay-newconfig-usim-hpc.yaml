@@ -4,7 +4,7 @@
 base: settings-sfbay-newconfig-hpc.yaml
 
 run:
-  end_year: 2050
+  end_year: 2051
   models:
     land_use: urbansim
     vehicle_ownership: atlas

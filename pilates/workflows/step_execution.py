@@ -340,6 +340,8 @@ def execute_step(
             definition.name
             not in (
                 "activitysim_preprocess",
+                "asim_align_zones",
+                "asim_stage_pop",
                 "activitysim_postprocess",
                 "beam_preprocess",
                 "beam_postprocess",

@@ -30,7 +30,7 @@ from pilates.workflows.artifact_keys import (
     BEAM_PLANS_OUT,
     LINKSTATS_WARMSTART,
 )
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 
 logger = logging.getLogger(__name__)
 
@@ -376,7 +376,7 @@ class BeamPreprocessor(GenericPreprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
         self.required_input_data: List[str] = [

@@ -21,7 +21,7 @@ from pilates.workflows.artifact_keys import (
 )
 
 if TYPE_CHECKING:
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +187,7 @@ class UrbansimPostprocessor(GenericPostprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 

@@ -25,13 +25,16 @@ from pilates.activitysim.config_roots import (
     ActivitySimConfigRoot,
     configured_activitysim_main_configs_dir,
     configured_activitysim_sharrow,
+    derive_activitysim_replan_seed,
     required_activitysim_config_roots,
     resolve_activitysim_sharrow_enabled,
+    sync_activitysim_replan_settings,
     sync_activitysim_sharrow_configs,
 )
 from pilates.generic.runner import GenericRunner
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
+from pilates.utils.settings_helper import get as get_setting
 from pilates.utils.zone_utils import ensure_0_based_and_flag_zarr_skims
 from pilates.activitysim.outputs import (
     ActivitySimPreprocessOutputs,
@@ -49,6 +52,7 @@ from pilates.workflows.artifact_keys import (
 )
 
 logger = logging.getLogger(__name__)
+_COMPILE_EPOCH_CACHE: dict[Path, Path] = {}
 
 ActivitysimSkimMode = Literal["omx", "zarr"]
 
@@ -498,12 +502,16 @@ class ActivitysimNumbaWarmup(GenericRunner):
 
     @staticmethod
     def get_base_asim_cmd(
-        settings: PilatesConfig, household_sample_size=None, num_processes=None
+        settings: PilatesConfig,
+        household_sample_size=None,
+        num_processes=None,
+        iteration: int | None = None,
     ):
         return ActivitysimRunner.get_base_asim_cmd(
             settings,
             household_sample_size=household_sample_size,
             num_processes=num_processes,
+            iteration=iteration,
         )
 
     @staticmethod
@@ -655,7 +663,7 @@ class ActivitysimRunner(GenericRunner):
 
     @staticmethod
     def declared_expected_inputs(
-        settings: PilatesConfig, state: "WorkflowState", workspace: Workspace
+        settings: PilatesConfig, state: "StepScope", workspace: Workspace
     ) -> Dict[str, Any]:
         """
         Declare the input paths/artifacts this runner expects without disk checks.
@@ -739,7 +747,18 @@ class ActivitysimRunner(GenericRunner):
                 generated_zarr_path=None,
             )
 
-        existing_epoch = self.state._activitysim_compile_epoch
+        cache_key = launch_context.shared_cache_dir.resolve()
+        if isinstance(self.state, StepScope):
+            existing_epoch = _COMPILE_EPOCH_CACHE.get(cache_key)
+        else:
+            try:
+                existing_epoch = self.state._activitysim_compile_epoch
+            except AttributeError:
+                existing_epoch = _COMPILE_EPOCH_CACHE.get(cache_key)
+        if existing_epoch is not None and not _dir_contains_files(
+            str(existing_epoch / "numba")
+        ):
+            existing_epoch = None
         if existing_epoch is not None:
             logger.info("ActivitySim Numba warmup: reused private epoch")
             epoch_context = replace(launch_context, shared_cache_dir=existing_epoch)
@@ -791,11 +810,19 @@ class ActivitysimRunner(GenericRunner):
             body_skim_mode = "zarr"
             body_zarr_input_path = str(generated_zarr_path)
         if existing_epoch is None:
-            if self.state._activitysim_compile_epoch is not None:
-                raise RuntimeError(
-                    "ActivitySim compile epoch already recorded for state"
-                )
-            self.state._activitysim_compile_epoch = epoch_context.shared_cache_dir
+            if isinstance(self.state, StepScope):
+                _COMPILE_EPOCH_CACHE[cache_key] = epoch_context.shared_cache_dir
+            else:
+                try:
+                    if self.state._activitysim_compile_epoch is not None:
+                        raise RuntimeError(
+                            "ActivitySim compile epoch already recorded for state"
+                        )
+                    self.state._activitysim_compile_epoch = (
+                        epoch_context.shared_cache_dir
+                    )
+                except AttributeError:
+                    _COMPILE_EPOCH_CACHE[cache_key] = epoch_context.shared_cache_dir
         return ActivitySimPreparationResult(
             launch_context=epoch_context,
             skim_mode=body_skim_mode,
@@ -879,11 +906,20 @@ class ActivitysimRunner(GenericRunner):
 
     @staticmethod
     def get_base_asim_cmd(
-        settings: PilatesConfig, household_sample_size=None, num_processes=None
+        settings: PilatesConfig,
+        household_sample_size=None,
+        num_processes=None,
+        iteration: int | None = None,
     ):
         formattable_asim_cmd = settings.activitysim.command_template
         if not household_sample_size:
-            household_sample_size = settings.activitysim.household_sample_size
+            replan_samp = int(
+                get_setting(settings, "activitysim.replan_hh_samp_size", 0) or 0
+            )
+            if iteration is not None and int(iteration) > 0 and replan_samp > 0:
+                household_sample_size = replan_samp
+            else:
+                household_sample_size = settings.activitysim.household_sample_size
         num_processes = num_processes or settings.activitysim.num_processes
         chunk_size = settings.activitysim.chunk_size  # default no chunking
         base_asim_cmd = formattable_asim_cmd.format(
@@ -1215,7 +1251,35 @@ class ActivitysimRunner(GenericRunner):
                 )
             )
 
-        asim_cmd = self.get_base_asim_cmd(settings)
+        iteration = int(self.state.current_inner_iter or 0)
+        year = int(self.state.current_year or 0)
+        replan_samp = int(
+            get_setting(settings, "activitysim.replan_hh_samp_size", 0) or 0
+        )
+        if replan_samp > 0:
+            base_seed = int(get_setting(settings, "activitysim.random_seed", 0) or 0)
+            if iteration > 0:
+                sync_activitysim_replan_settings(
+                    launch_context.mutable_configs_dir,
+                    main_configs_dir=configured_activitysim_main_configs_dir(settings),
+                    households_sample_size=replan_samp,
+                    rng_base_seed=derive_activitysim_replan_seed(
+                        base_seed=base_seed,
+                        year=year,
+                        iteration=iteration,
+                    ),
+                )
+            else:
+                sync_activitysim_replan_settings(
+                    launch_context.mutable_configs_dir,
+                    main_configs_dir=configured_activitysim_main_configs_dir(settings),
+                    households_sample_size=int(
+                        settings.activitysim.household_sample_size or 0
+                    ),
+                    rng_base_seed=base_seed,
+                )
+
+        asim_cmd = self.get_base_asim_cmd(settings, iteration=iteration)
         container_environment = _asim_container_environment()
         _log_activitysim_launch_context(
             image=activity_demand_image,

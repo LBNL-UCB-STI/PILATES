@@ -91,7 +91,8 @@ from pilates.workflows.artifact_keys import (
     LINKSTATS_WARMSTART,
     ZARR_SKIMS,
 )
-from pilates.workflows.state_helpers import (
+from pilates.workflows.scope import (
+    effective_supply_demand_iterations,
     requires_prior_beam_linkstats_handoff,
     resolve_forecast_year,
 )
@@ -259,17 +260,8 @@ def _beam_preprocess_native_output_paths(
 def _is_final_beam_iteration(
     *, settings: SettingsLike, state: Any, iteration: int
 ) -> bool:
-    effective_iters_fn = getattr(state, "effective_supply_demand_iterations", None)
-    if callable(effective_iters_fn):
-        total = effective_iters_fn(resumed_iteration=iteration)
-    else:
-        run_cfg = settings.run if hasattr(settings, "run") else None
-        raw_total = (
-            run_cfg.supply_demand_iters
-            if run_cfg is not None and hasattr(run_cfg, "supply_demand_iters")
-            else 1
-        )
-        total = int(raw_total) if raw_total is not None else 1
+    del state
+    total = effective_supply_demand_iterations(settings, iteration)
     return iteration >= total - 1
 
 

@@ -33,6 +33,7 @@ from pilates.workflows.orchestrator import (
     run_vehicle_ownership_stage,
 )
 from pilates.workflows.sim_state import (
+    AtlasContinuation,
     AtlasState,
     DemandState,
     LandUseState,
@@ -59,7 +60,11 @@ def test_sim_state_to_role_map_projects_canonical_coupler_keys(tmp_path: Path) -
             vehicles=_artifact("vehicles_2017", tmp_path),
             households_with_cars=_artifact("householdv_2017", tmp_path),
             hh_cars=_artifact(ATLAS_VEHICLES2_OUTPUT, tmp_path),
-            rdata_bundle=_artifact("atlas_continuation_2017", tmp_path),
+            continuation=AtlasContinuation(
+                year=2017,
+                households_csv=_artifact("atlas_households_csv", tmp_path),
+                rdata_bundle=_artifact("atlas_continuation_2017", tmp_path),
+            ),
             last_simulated_year=2017,
         ),
         demand=DemandState(
@@ -267,20 +272,33 @@ def test_run_traffic_assignment_phase_preserves_it1_demand_and_full_events_parqu
 
 
 def test_run_vehicle_ownership_stage_advances_population_source_on_intermediate_subyears(
-    monkeypatch, tmp_path: Path
+    tmp_path: Path, monkeypatch
 ) -> None:
     pop_initial = _artifact("pop_init", tmp_path)
-    pop_2010 = _artifact("pop_2010", tmp_path)
     pop_2012 = _artifact("pop_2012", tmp_path)
-    seen_prior_h5: list[Artifact | Path | None] = []
+    pop_2014 = _artifact("pop_2014", tmp_path)
+    seen_population_source: list[Artifact | Path | None] = []
 
     def _fake_execute_step(*, definition, year, sim_state, **kwargs):
         if definition.name == "atlas_preprocess":
-            seen_prior_h5.append(sim_state.land_use.prior_h5)
-            return SimpleNamespace(outputs={}), SimpleNamespace(prepared_inputs={})
+            seen_population_source.append(sim_state.land_use.population_source)
+            return (
+                SimpleNamespace(
+                    outputs={
+                        "atlas_households_csv": _artifact(f"atlas_hh_{year}", tmp_path)
+                    }
+                ),
+                SimpleNamespace(prepared_inputs={}),
+            )
         if definition.name == "atlas_run":
             return (
-                SimpleNamespace(outputs={}),
+                SimpleNamespace(
+                    outputs={
+                        f"atlas_continuation_{year}": _artifact(
+                            f"atlas_cont_{year}", tmp_path
+                        )
+                    }
+                ),
                 SimpleNamespace(
                     vehicles=None,
                     households_with_cars=None,
@@ -290,7 +308,7 @@ def test_run_vehicle_ownership_stage_advances_population_source_on_intermediate_
                 ),
             )
         if definition.name == "atlas_postprocess":
-            pop_ref = pop_2010 if year == 2010 else pop_2012
+            pop_ref = pop_2012 if year == 2012 else pop_2014
             return (
                 SimpleNamespace(outputs={USIM_POPULATION_SOURCE_H5: pop_ref}),
                 SimpleNamespace(processed_outputs={}, usim_datastore_h5=pop_ref),
@@ -300,22 +318,21 @@ def test_run_vehicle_ownership_stage_advances_population_source_on_intermediate_
     monkeypatch.setattr(
         "pilates.workflows.orchestrator.execute_step", _fake_execute_step
     )
-    monkeypatch.setattr(
-        "pilates.workflows.orchestrator._atlas_sub_years",
-        lambda _state: [2010, 2012],
-    )
 
     settings = SimpleNamespace(
         run=SimpleNamespace(
-            models=SimpleNamespace(vehicle_ownership="atlas", land_use="urbansim")
+            start_year=2010,
+            models=SimpleNamespace(vehicle_ownership="atlas", land_use="urbansim"),
         ),
         urbansim=SimpleNamespace(),
+        atlas=SimpleNamespace(step_years=2),
     )
     state = SimpleNamespace(
-        forecast_year=2013,
+        forecast_year=2014,
         year=2010,
         start_year=2010,
         iteration=0,
+        archive_run_dir=None,
         full_settings=settings,
     )
     scenario = SimpleNamespace(coupler={})
@@ -324,7 +341,15 @@ def test_run_vehicle_ownership_stage_advances_population_source_on_intermediate_
     initial = SimState(
         land_use=LandUseState(
             current_h5=pop_initial, prior_h5=pop_initial, population_source=pop_initial
-        )
+        ),
+        atlas=AtlasState(
+            continuation=AtlasContinuation(
+                year=2010,
+                households_csv=_artifact("atlas_hh_2010", tmp_path),
+                rdata_bundle=_artifact("atlas_cont_2010", tmp_path),
+            ),
+            last_simulated_year=2010,
+        ),
     )
     updated = run_vehicle_ownership_stage(
         scenario=scenario,
@@ -335,9 +360,12 @@ def test_run_vehicle_ownership_stage_advances_population_source_on_intermediate_
         year=2010,
     )
 
-    assert seen_prior_h5 == [pop_initial, pop_2010]
-    assert updated.land_use.prior_h5 == pop_2012
-    assert updated.land_use.population_source == pop_2012
+    assert seen_population_source == [pop_initial, pop_2012]
+    assert updated.land_use.population_source == pop_2014
+    assert updated.land_use.current_h5 == pop_2014
+    assert updated.land_use.merged_h5 == pop_2014
+    assert updated.atlas.continuation is not None
+    assert updated.atlas.continuation.year == 2014
 
 
 def test_postprocessing_config_defaults_disabled():
@@ -369,14 +397,18 @@ def test_run_pilates_runs_postprocessing_only_at_end_when_enabled(
     )
 
     def _run_with(enabled: bool):
+        from pilates.config.models import ForecastInterval
+
         post_calls.clear()
         settings = SimpleNamespace(
+            run=SimpleNamespace(start_year=2017),
             postprocessing=SimpleNamespace(enabled=enabled),
+            forecast_intervals=lambda: (ForecastInterval(2017, 2023),),
         )
         orchestrator.run_pilates(
             scenario=SimpleNamespace(coupler={}),
             settings=settings,
-            state=[2017, 2023],
+            state=SimpleNamespace(archive_run_dir=None),
             workspace=SimpleNamespace(full_path=tmp_path),
         )
         return list(post_calls)

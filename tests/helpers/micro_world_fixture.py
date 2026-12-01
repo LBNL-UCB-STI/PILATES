@@ -35,7 +35,7 @@ from pilates.workflows.artifact_keys import (
     USIM_POPULATION_SOURCE_H5,
     ZARR_SKIMS,
 )
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 from pilates.workspace import Workspace
 
 MICRO_ZONES: tuple[int, ...] = (1, 2, 3)
@@ -79,7 +79,7 @@ class MicroWorldEnv:
     paths: MicroWorldPaths
     settings: PilatesConfig
     workspace: Workspace
-    state: WorkflowState
+    state: StepScope
     tracker: consist.Tracker
 
     @contextmanager
@@ -956,6 +956,7 @@ def build_micro_world(
             "codedir": "/atlas/code",
             "beamac": effective_beamac,
             "mod": 2,
+            "enforce_step_alignment": False,
             "sample_size": 0,
             "num_processes": 2,
             "command_template": (
@@ -1075,12 +1076,14 @@ def build_micro_world(
         folder_name="run",
         archive_run_dir=archive_run_dir if enable_archive_copy else None,
     )
-    state = WorkflowState.from_settings(settings)
-    state.current_year = start_year
-    state.forecast_year = end_year
-    state.current_inner_iter = 0
-    if enable_archive_copy:
-        state.archive_run_dir = archive_run_dir
+    state = StepScope(
+        start_year=start_year,
+        year=start_year,
+        forecast_year=end_year,
+        iteration=0,
+        archive_run_dir=archive_run_dir if enable_archive_copy else None,
+        full_settings=settings,
+    )
 
     # Seed mutable workspace directories with initial base datastore and skims
     usim_mutable = Path(workspace.get_usim_mutable_data_dir())

@@ -24,12 +24,12 @@ except Exception:
 from pilates.generic.postprocessor import GenericPostprocessor
 from pilates.utils.coupler_helpers import artifact_to_existing_path, artifact_to_path
 from pilates.utils.beam import get_beam_omx_skims_name
-from pilates.workflows.state_helpers import resolve_forecast_year
+from pilates.workflows.scope import resolve_forecast_year
 from pilates.workspace import Workspace
 from pilates.utils.settings_helper import get as get_setting
 
 if TYPE_CHECKING:
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
 
 
 from pilates.beam.tnc_zarr_pipeline import (
@@ -764,7 +764,7 @@ def _process_all_tnc_logic(
 
 def beam_postprocess_zarr_skims_output_path(
     workspace: Workspace,
-    state: Optional["WorkflowState"] = None,
+    state: Optional["StepScope"] = None,
 ) -> str:
     """Return the declared output Zarr skims path for BEAM postprocessing."""
     year = resolve_forecast_year(state) if state is not None else None
@@ -795,7 +795,7 @@ class BeamPostprocessor(GenericPostprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
         self.skim_format = get_setting(

@@ -1,10 +1,10 @@
 # PILATES Configuration File (Inherited Format)
-# SFBay Consist UrbanSim HPC - Full Horizon (2017-2050)
+# SFBay Consist UrbanSim HPC - Full Horizon (2017-2051)
 
 base: settings-sfbay-consist-usim-hpc-2019.yaml
 
 run:
-  end_year: 2050
+  end_year: 2051
   output_run_name: consist-sfbay-usim-base
   travel_model_freq: 6
   vehicle_ownership_freq: 6

@@ -16,7 +16,7 @@ from pilates.workflows.artifact_keys import (
     USIM_DATASTORE_H5,
     ZARR_SKIMS,
 )
-from pilates.workflows.state import WorkflowState
+from pilates.workflows.scope import StepScope
 from pilates.workspace import Workspace
 
 
@@ -199,7 +199,7 @@ def plan_pilates(
         if include_postprocessing or settings.postprocessing is None
         else settings.model_copy(update={"postprocessing": None}, deep=True)
     )
-    state = WorkflowState.from_settings(active_settings)
+    state = StepScope.from_settings(active_settings)
     workspace = Workspace(
         settings=active_settings,
         output_path=active_settings.run.output_directory or ".",

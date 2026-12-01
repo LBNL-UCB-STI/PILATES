@@ -10,7 +10,6 @@ PILATES_ROOT = REPO_ROOT / "pilates"
 
 ALLOWED_PROFILE_IMPORT_FILES: set[Path] = set()
 ALLOWED_RUNTIME_FLAG_CALL_FILES = {
-    Path("pilates/workflows/state.py"),
     Path("pilates/runtime/launcher.py"),
 }
 DELETED_RESTART_AND_AUDIT_SYMBOLS = {
@@ -137,9 +136,7 @@ def test_native_step_entry_points_are_settings_and_resolved_input_driven() -> No
     runtime_path = REPO_ROOT / "pilates/runtime/scenario_runtime.py"
     execution_path = REPO_ROOT / "pilates/workflows/step_execution.py"
 
-    arg_names = _function_arg_names(
-        runtime_path, "filter_schema_steps_for_enabled_models"
-    )
+    arg_names = _function_arg_names(runtime_path, "build_scenario_runtime_contract")
     assert "settings" in arg_names
     assert "profile" not in arg_names
     assert "surface" not in arg_names
@@ -157,7 +154,8 @@ def test_legacy_archive_doctor_stays_deleted() -> None:
 
 def test_root_workflow_state_module_stays_moved() -> None:
     assert not (REPO_ROOT / "workflow_state.py").exists()
-    assert (REPO_ROOT / "pilates/workflows/state.py").exists()
+    assert not (REPO_ROOT / "pilates/workflows/state.py").exists()
+    assert (REPO_ROOT / "pilates/workflows/scope.py").exists()
 
 
 def test_artifact_key_migrations_stays_deleted() -> None:

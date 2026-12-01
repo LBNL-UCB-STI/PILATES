@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 import yaml
 
 from pilates.config.activitysim import (
@@ -64,14 +65,14 @@ def configured_activitysim_main_configs_dir(settings: object) -> str:
     return "configs_extended"
 
 
-def sync_activitysim_sharrow_configs(
+def _sync_settings_yaml_keys(
     configs_root: str | Path,
     *,
-    main_configs_dir: str = "configs_extended",
-    sharrow: bool | None,
+    main_configs_dir: str,
+    updates: dict[str, Any],
 ) -> list[Path]:
-    """Synchronize an explicit ``sharrow`` boolean into staged ``settings.yaml`` files."""
-    if not isinstance(sharrow, bool):
+    """Synchronize key/value overrides into staged ActivitySim ``settings.yaml`` files."""
+    if not updates:
         return []
     root_path = Path(configs_root)
     if not root_path.is_dir():
@@ -86,17 +87,70 @@ def sync_activitysim_sharrow_configs(
         if not isinstance(loaded, dict):
             continue
         root_name = config_root.as_posix()
-        if "sharrow" not in loaded and root_name not in {normalized_main, "configs"}:
+        changed = False
+        for key, value in updates.items():
+            if key not in loaded and root_name not in {normalized_main, "configs"}:
+                continue
+            if loaded.get(key) == value and type(loaded.get(key)) is type(value):
+                continue
+            loaded[key] = value
+            changed = True
+        if not changed:
             continue
-        if loaded.get("sharrow") is sharrow:
-            continue
-        loaded["sharrow"] = sharrow
         settings_path.write_text(
             yaml.safe_dump(loaded, sort_keys=False),
             encoding="utf-8",
         )
         updated_files.append(settings_path)
     return updated_files
+
+
+def sync_activitysim_sharrow_configs(
+    configs_root: str | Path,
+    *,
+    main_configs_dir: str = "configs_extended",
+    sharrow: bool | None,
+) -> list[Path]:
+    """Synchronize an explicit ``sharrow`` boolean into staged ``settings.yaml`` files."""
+    if not isinstance(sharrow, bool):
+        return []
+    return _sync_settings_yaml_keys(
+        configs_root,
+        main_configs_dir=main_configs_dir,
+        updates={"sharrow": sharrow},
+    )
+
+
+def derive_activitysim_replan_seed(
+    *,
+    base_seed: int = 0,
+    year: int = 0,
+    iteration: int = 0,
+) -> int:
+    """Derive a deterministic non-negative RNG seed for ActivitySim replanning."""
+    return int(
+        (int(base_seed) + int(year) * 1009 + int(iteration) * 9176) % (2**31 - 1)
+    )
+
+
+def sync_activitysim_replan_settings(
+    configs_root: str | Path,
+    *,
+    main_configs_dir: str = "configs_extended",
+    households_sample_size: int | None = None,
+    rng_base_seed: int | None = None,
+) -> list[Path]:
+    """Synchronize ``households_sample_size`` and ``rng_base_seed`` into staged ``settings.yaml``."""
+    updates: dict[str, Any] = {}
+    if households_sample_size is not None:
+        updates["households_sample_size"] = int(households_sample_size)
+    if rng_base_seed is not None:
+        updates["rng_base_seed"] = int(rng_base_seed)
+    return _sync_settings_yaml_keys(
+        configs_root,
+        main_configs_dir=main_configs_dir,
+        updates=updates,
+    )
 
 
 def resolve_activitysim_sharrow_enabled(

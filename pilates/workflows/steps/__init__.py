@@ -13,6 +13,8 @@ from .activitysim import (
     activitysim_postprocess as activitysim_postprocess,
     activitysim_preprocess as activitysim_preprocess,
     activitysim_run as activitysim_run,
+    asim_align_zones as asim_align_zones,
+    asim_stage_pop as asim_stage_pop,
 )
 from .beam import (
     beam_full_skim as beam_full_skim,
@@ -53,6 +55,8 @@ STEP_DEFINITIONS: dict[str, StepDefinition[Any]] = {
         atlas_run,
         atlas_postprocess,
         activitysim_preprocess,
+        asim_align_zones,
+        asim_stage_pop,
         activitysim_run,
         activitysim_postprocess,
         beam_preprocess,

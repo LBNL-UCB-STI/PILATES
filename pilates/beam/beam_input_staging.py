@@ -22,7 +22,7 @@ from pilates.utils.beam_warmstart import resolve_initial_linkstats_path
 from pilates.utils.coupler_helpers import resolve_existing_path
 from pilates.utils.io import locate_beam_file
 from pilates.utils.settings_helper import get as get_setting
-from pilates.workflows.state_helpers import resolve_forecast_year
+from pilates.workflows.scope import resolve_forecast_year
 from pilates.workflows.artifact_keys import (
     ATLAS_VEHICLES2_OUTPUT,
     BEAM_HOUSEHOLDS_IN,
@@ -1608,9 +1608,16 @@ def merge_replanned_asim_files(
         raw_original_plans, persons_final
     )
 
-    replanned_person_ids = set(updated_per.index)
-    if "person_id" in updated_plans.columns:
-        replanned_person_ids = replanned_person_ids | set(updated_plans["person_id"])
+    is_full_replan = (cfg.current_inner_iter == 0) or (cfg.replan_hh_samp_size == 0)
+    plan_person_ids = (
+        set(updated_plans["person_id"])
+        if "person_id" in updated_plans.columns
+        else set()
+    )
+    if not is_full_replan and "person_id" in updated_plans.columns:
+        replanned_person_ids = plan_person_ids
+    else:
+        replanned_person_ids = set(updated_per.index) | plan_person_ids
 
     combined_plans = _combine_historical_and_new_plans(
         original_plans, updated_plans, replanned_person_ids

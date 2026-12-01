@@ -493,6 +493,8 @@ _CONFIG_BUILDERS: Dict[str, _StepConfigBuilder] = {
         default_schema_version="activitysim_v1",
         step_schema_versions={
             "activitysim_preprocess": "activitysim_preprocess_v1",
+            "asim_align_zones": "asim_align_zones_v1",
+            "asim_stage_pop": "asim_stage_pop_v1",
             "activitysim_run": "activitysim_run_v1",
             "activitysim_postprocess": "activitysim_postprocess_v1",
         },
@@ -1013,7 +1015,10 @@ def consist_step_meta(
                 atlas_subyear = current_year(state)
                 if atlas_subyear is not None:
                     atlas_runtime_identity["atlas_subyear"] = atlas_subyear
-                main_forecast_year = vars(state).get("main_forecast_year")
+                try:
+                    main_forecast_year = state.main_forecast_year
+                except AttributeError:
+                    main_forecast_year = None
                 if main_forecast_year is not None:
                     atlas_runtime_identity["main_forecast_year"] = main_forecast_year
             if atlas_runtime_identity:

@@ -51,9 +51,8 @@ from pilates.urbansim.admission import (
 )
 from pilates.utils.admission_helpers import extract_admission_reports
 from pilates.workflows.orchestrator import run_pilates
-from pilates.workflows.state_helpers import requires_prior_beam_skim_handoff
+from pilates.workflows.scope import StepScope, requires_prior_beam_skim_handoff
 from pilates.utils.consist_types import ScenarioWithCoupler
-from pilates.runtime.context import WorkflowRuntimeContext
 from pilates.runtime.failure_hints import (
     RUN_FAILURE_CONTEXT,
     clear_run_failure_context,
@@ -75,7 +74,6 @@ from pilates.runtime.run_publishers import (
 )
 from pilates.runtime.storage_probe import log_local_storage_info_if_enabled
 from pilates.workflows._profile import ensure_runtime_flags_initialized
-from pilates.workflows.state import WorkflowState
 
 warnings.simplefilter(action="ignore", category=FutureWarning)
 
@@ -103,9 +101,8 @@ class PreparedRunContext:
     """
 
     settings: PilatesConfig
-    state: WorkflowState
+    state: StepScope
     workspace: Workspace
-    runtime_context: WorkflowRuntimeContext
     tracker: Tracker
     snapshot_manager: ConsistDbSnapshotManager
     run_name: str
@@ -119,6 +116,7 @@ class PreparedRunContext:
     archive_consist_db_path: Optional[str]
     run_notifier: Optional[ConsistRunNotifier]
     run_publisher: Optional[ConsistRunPublisher]
+    expected_prefix_steps: int = 0
 
 
 def query_expected_prefix_steps(tracker: Optional[Tracker], scenario_name: str) -> int:
@@ -135,15 +133,19 @@ def query_expected_prefix_steps(tracker: Optional[Tracker], scenario_name: str) 
         con = db.connection
         step_rows = con.execute(
             """
-            SELECT count(*) FROM run 
+            SELECT count(*) FROM run
             WHERE parent_run_id = (
-                SELECT id FROM run 
-                WHERE model_name = 'pilates_orchestrator' 
-                  AND status = 'completed' 
-                  AND id LIKE ? 
-                ORDER BY started_at DESC 
+                SELECT p.id
+                FROM run AS p
+                WHERE p.model_name = 'pilates_orchestrator'
+                  AND p.id LIKE ?
+                  AND EXISTS (
+                      SELECT 1 FROM run AS c
+                      WHERE c.parent_run_id = p.id AND c.status = 'completed'
+                  )
+                ORDER BY p.started_at DESC
                 LIMIT 1
-            ) 
+            )
             AND status = 'completed'
             """,
             [f"{scenario_name}%"],
@@ -157,10 +159,6 @@ def query_expected_prefix_steps(tracker: Optional[Tracker], scenario_name: str) 
 _format_restart_command = format_restart_command
 _format_hpc_restart_command = format_hpc_restart_command
 _resolve_cache_epoch = scenario_runtime.resolve_cache_epoch
-_build_schema_steps = scenario_runtime.build_schema_steps
-_filter_schema_steps_for_enabled_models = (
-    scenario_runtime.filter_schema_steps_for_enabled_models
-)
 _log_local_storage_info = log_local_storage_info_if_enabled
 
 
@@ -202,19 +200,10 @@ def _resolve_run_storage_roots(settings: PilatesConfig) -> tuple[str, str]:
     return archive_root, local_root
 
 
-def _get_consist_schemas() -> Optional[list[type[Any]]]:
-    try:
-        from pilates.database.schema.registry import get_consist_schemas
-
-        return get_consist_schemas()
-    except Exception:
-        return None
-
-
 def _build_scenario_runtime_contract(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     scenario_id: str,
     seed: Optional[int],
@@ -228,28 +217,15 @@ def _build_scenario_runtime_contract(
         seed=seed,
         cache_epoch=cache_epoch,
         build_scenario_consist_kwargs_fn=build_scenario_consist_kwargs,
-        build_schema_steps_fn=_build_schema_steps,
-        filter_schema_steps_for_enabled_models_fn=_filter_schema_steps_for_enabled_models,
         merge_epoch_facet_fn=scenario_runtime.merge_epoch_facet,
         scenario_name_template=_SCENARIO_NAME_TEMPLATE,
     )
 
 
-def _is_at_initial_workflow_boundary(state: WorkflowState) -> bool:
-    """Return True when state is positioned at the first enabled major stage of start_year."""
-    if not state.is_start_year() or int(state.iteration or 0) != 0:
-        return False
-    first_enabled = next(
-        (stage for stage in state.major_stage_order if state.is_enabled(stage)),
-        None,
-    )
-    return first_enabled is not None and state.current_major_stage == first_enabled
-
-
 def _prepare_run_context(
     *,
     settings: Optional[PilatesConfig] = None,
-    state: Optional[WorkflowState] = None,
+    state: Optional[StepScope] = None,
     clear_failure_context: bool = True,
 ) -> PreparedRunContext:
     """
@@ -262,7 +238,7 @@ def _prepare_run_context(
         settings = parse_args_and_settings()
     ensure_runtime_flags_initialized(settings)
     if state is None:
-        state = WorkflowState.from_settings(settings)
+        state = StepScope.from_settings(settings)
     set_run_failure_context(settings=settings, state=state)
 
     _log_local_storage_info()
@@ -287,9 +263,6 @@ def _prepare_run_context(
             logger.info(f"Resuming run from explicit run folder: {run_name}")
         else:
             logger.info(f"Starting run with explicit run folder: {run_name}")
-    elif is_restart_run:
-        run_name = os.path.basename(os.path.dirname(state.run_info_path))
-        logger.info(f"Restarting run. Reusing output folder: {run_name}")
     else:
         custom_label = settings.run.output_run_name
         region = settings.run.region
@@ -379,7 +352,6 @@ def _prepare_run_context(
             "beam_input": "beam/input",
         },
         project_root=project_root_abs,
-        schemas=_get_consist_schemas(),
     )
     if tracker is None:
         raise RuntimeError(
@@ -433,18 +405,10 @@ def _prepare_run_context(
         if isinstance(workspace, Workspace):
             workspace.on_archive_commit = on_archive_commit
             workspace.expected_prefix_steps = expected_prefix_steps
-    runtime_context = WorkflowRuntimeContext.from_parts(
-        settings=settings,
-        state=state,
-        workspace=workspace,
-        on_archive_commit=on_archive_commit,
-        expected_prefix_steps=expected_prefix_steps,
-    )
     return PreparedRunContext(
         settings=settings,
         state=state,
         workspace=workspace,
-        runtime_context=runtime_context,
         tracker=tracker,
         snapshot_manager=snapshot_manager,
         run_name=run_name,
@@ -458,6 +422,7 @@ def _prepare_run_context(
         archive_consist_db_path=archive_consist_db_path,
         run_notifier=run_notifier,
         run_publisher=run_publisher,
+        expected_prefix_steps=expected_prefix_steps,
     )
 
 
@@ -484,7 +449,7 @@ def _emit_pre_scenario_failure(
 def main(
     *,
     settings: Optional[PilatesConfig] = None,
-    state: Optional[WorkflowState] = None,
+    state: Optional[StepScope] = None,
     clear_failure_context: bool = True,
 ):
     """
@@ -550,17 +515,12 @@ def main(
             cache_epoch=cache_epoch,
         )
         scenario_kwargs = scenario_contract["scenario_kwargs"]
-        schema_steps_all = scenario_contract["schema_steps_all"]
-        schema_steps_enabled = scenario_contract["schema_steps_enabled"]
         required_output_keys = scenario_contract["required_output_keys"]
 
         preview_count = 25
         logger.info(
-            "Scenario output contract: require_outputs=%d "
-            "(enabled_steps=%d/%d). Preview: %s",
+            "Scenario output contract: require_outputs=%d. Preview: %s",
             len(required_output_keys),
-            len(schema_steps_enabled),
-            len(schema_steps_all),
             required_output_keys[:preview_count],
         )
         logger.info(
@@ -587,7 +547,7 @@ def main(
         ) as scenario:
             # ponytail: bootstrap_initialization is retired; admit initial inputs
             # directly on fresh start or restart at the initial workflow boundary.
-            if not is_restart_run or _is_at_initial_workflow_boundary(state):
+            if not is_restart_run or prepared.expected_prefix_steps == 0:
                 preflight_bootstrap_urbansim_datastore_admission(
                     settings=settings,
                     metadata_logger=tracker,

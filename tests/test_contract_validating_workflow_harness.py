@@ -25,7 +25,7 @@ from pilates.workflows.artifact_keys import (
     USIM_POPULATION_SOURCE_H5,
     ZARR_SKIMS,
 )
-from pilates.workflows.orchestrator import AtlasSubState
+from pilates.workflows.scope import StepScope
 from pilates.workflows.sim_state import (
     AtlasState,
     DemandState,
@@ -129,9 +129,14 @@ def _run_activitysim_and_beam_preprocess(
     bypass_atlas_restore_suffix_bug: bool = False,
 ):
     """Run ActivitySim (preprocess -> run -> postprocess) and BEAM preprocess via execute_step."""
-    env.state.current_year = year
-    env.state.forecast_year = year
-    env.state.current_inner_iter = iteration
+    env.state = StepScope(
+        start_year=env.state.start_year,
+        year=year,
+        forecast_year=year,
+        iteration=iteration,
+        archive_run_dir=env.state.archive_run_dir,
+        full_settings=env.settings,
+    )
 
     _, asim_pre = _exec_step(
         scenario=sc,
@@ -255,9 +260,22 @@ def test_happy_path_full_micro_world_workflow_contracts(tmp_path: Path) -> None:
             assert USIM_POPULATION_SOURCE_H5 in usim_post_out.processed_outputs
 
             # Advance state to forecast year 2015 for ATLAS + ActivitySim + BEAM
-            env.state.current_year = 2015
-            env.state.forecast_year = 2015
-            atlas_state = AtlasSubState(env.state, 2015)
+            env.state = StepScope(
+                start_year=env.state.start_year,
+                year=2015,
+                forecast_year=2015,
+                iteration=0,
+                full_settings=env.settings,
+            )
+            atlas_state = StepScope(
+                start_year=2015,
+                year=2015,
+                forecast_year=2015,
+                main_forecast_year=2015,
+                interval_start_year=2015,
+                iteration=0,
+                full_settings=env.settings,
+            )
 
             # 2. ATLAS Preprocess, Run & Postprocess
             _, atlas_pre_out = _exec_step(
@@ -614,6 +632,16 @@ def test_urbansim_run_step_lineage_mode_and_cold_scratch_execution(
     )
 
     with ContractValidatingContainerBackend(delegate_through_consist=True) as backend:
+        from pilates.workflows.sim_state import LandUseState, SimState
+
+        region_id = env.settings.urbansim.region_mappings["region_to_region_id"][
+            env.settings.run.region
+        ]
+        usim_base_h5 = (
+            Path(env.workspace.get_usim_mutable_data_dir())
+            / f"custom_mpo_{region_id}_model_data.h5"
+        )
+        base_sim_state = SimState(land_use=LandUseState(current_h5=usim_base_h5))
         with env.scenario_context("urbansim_lineage_warm") as sc1:
             _, res1 = _exec_step(
                 scenario=sc1,
@@ -625,6 +653,7 @@ def test_urbansim_run_step_lineage_mode_and_cold_scratch_execution(
                 year=2015,
                 iteration=0,
                 phase="run",
+                sim_state=base_sim_state,
             )
             assert res1 is not None
             out_h5 = Path(res1.usim_datastore_h5)
@@ -659,6 +688,7 @@ def test_urbansim_run_step_lineage_mode_and_cold_scratch_execution(
                 year=2015,
                 iteration=0,
                 phase="run",
+                sim_state=base_sim_state,
             )
             assert res2 is not None
             assert Path(res2.usim_datastore_h5).exists()
@@ -774,7 +804,15 @@ def test_atlas_preprocess_beamac_uses_resolved_beam_skims_omx(
                 omx_art = cr.log_input(external_beam_omx, key=FINAL_SKIMS_OMX)
                 sc.coupler.set_from_artifact(FINAL_SKIMS_OMX, omx_art)
 
-            atlas_state = AtlasSubState(env.state, 2015)
+            atlas_state = StepScope(
+                start_year=2015,
+                year=2015,
+                forecast_year=2015,
+                main_forecast_year=2015,
+                interval_start_year=2015,
+                iteration=0,
+                full_settings=env.settings,
+            )
             _, atlas_pre = _exec_step(
                 scenario=sc,
                 definition=atlas_preprocess,
@@ -857,9 +895,23 @@ def test_multi_year_hdf5_datastore_preservation_and_multi_iteration_beam_replan(
                     format="fixed",
                 )
 
-            env.state.current_year = 2015
-            env.state.forecast_year = 2015
-            atlas_state = AtlasSubState(env.state, 2015)
+            env.state = StepScope(
+                start_year=env.state.start_year,
+                year=2015,
+                forecast_year=2015,
+                iteration=0,
+                archive_run_dir=env.state.archive_run_dir,
+                full_settings=env.settings,
+            )
+            atlas_state = StepScope(
+                start_year=2015,
+                year=2015,
+                forecast_year=2015,
+                main_forecast_year=2015,
+                interval_start_year=2015,
+                iteration=0,
+                full_settings=env.settings,
+            )
 
             # 2. ATLAS Preprocess, Run & Postprocess (writes /2015/cars and /cars to datastore)
             _exec_step(
@@ -1048,8 +1100,8 @@ def test_stage_orchestrators_and_launcher_happy_path_workflow(tmp_path: Path) ->
 
     invoked_models = [inv.model_name for inv in backend.invocations]
     assert invoked_models == [
-        "urbansim",
         "atlas",
+        "urbansim",
         "atlas",
         "activitysim_numba_warmup",
         "activitysim",
@@ -1247,8 +1299,8 @@ def test_mid_run_interruption_and_restart_from_run_state_on_fresh_node(
             launcher.main(settings=env_a.settings)
 
         assert [inv.model_name for inv in backend_a.invocations] == [
-            "urbansim",
             "atlas",
+            "urbansim",
             "atlas",
         ]
         archive_run_dir_a = _latest_run_dir(env_a.paths.archive_root)
@@ -1287,10 +1339,7 @@ def test_mid_run_interruption_and_restart_from_run_state_on_fresh_node(
     )
 
     def _interrupt_mid_activitysim(**kwargs):
-        st = kwargs["state"]
-        st.current_major_stage = st.Stage.supply_demand_loop
-        st.current_sub_stage = st.Stage.activity_demand
-        st.sub_stage_progress = "runner"
+        del kwargs
         raise RuntimeError("Simulated crash mid-ActivitySim before BEAM checkpoint")
 
     with ContractValidatingContainerBackend() as backend_b:
@@ -1666,10 +1715,6 @@ def test_multi_year_mid_run_restart_rewinds_coupler_to_year_boundary(
         year = kwargs["year"]
         if year == 2015:
             return real_run_supply_demand_loop(**kwargs)
-        st = kwargs["state"]
-        st.current_major_stage = st.Stage.supply_demand_loop
-        st.current_sub_stage = st.Stage.activity_demand
-        st.sub_stage_progress = "runner"
         raise RuntimeError(
             "Simulated crash mid-ActivitySim in year 2017 after 2017 UrbanSim+ATLAS"
         )
@@ -1685,17 +1730,16 @@ def test_multi_year_mid_run_restart_rewinds_coupler_to_year_boundary(
             launcher.main(settings=env.settings)
 
         pre_restart_models = [inv.model_name for inv in backend.invocations]
-        # Year 2015: urbansim, atlas(2015), atlas(2017), activitysim_numba_warmup, activitysim, beam_run (6)
-        # Year 2017 before crash: urbansim, atlas(2017), atlas(2019) (3) -> 9 total
+        # Init: atlas(2015), Interval 2015->2017: urbansim, atlas(2017), activitysim_numba_warmup, activitysim, beam_run (6)
+        # Interval 2017->2019 before crash: urbansim, atlas(2019) (2) -> 8 total
         assert pre_restart_models == [
-            "urbansim",
             "atlas",
+            "urbansim",
             "atlas",
             "activitysim_numba_warmup",
             "activitysim",
             "beam_run",
             "urbansim",
-            "atlas",
             "atlas",
         ]
         pre_restart_count = len(backend.invocations)
@@ -1779,16 +1823,16 @@ def test_forecast_year_scenario_fork_reuses_base_year_cache_and_branches_forecas
         launcher.main(settings=env.settings)
         baseline_models = [inv.model_name for inv in backend.invocations]
         assert baseline_models == [
-            # Year 2015
-            "urbansim",
+            # Init
             "atlas",
+            # Interval 2015 -> 2017
+            "urbansim",
             "atlas",
             "activitysim_numba_warmup",
             "activitysim",
             "beam_run",
-            # Year 2017
+            # Interval 2017 -> 2019
             "urbansim",
-            "atlas",
             "atlas",
             "activitysim",
             "beam_run",
@@ -1854,8 +1898,8 @@ def test_supply_demand_warmstart_handoff_multi_iteration_contract_runner(
 
         invoked_models = [inv.model_name for inv in backend.invocations]
         assert invoked_models == [
-            "urbansim",
             "atlas",
+            "urbansim",
             "atlas",
             "activitysim_numba_warmup",
             "activitysim",
@@ -2019,6 +2063,7 @@ def test_atlas_continuation_input_hydration_on_wiped_scratch_restart(
 
         restart_settings = env.settings.model_copy(deep=True)
         restart_settings.runtime.options.run_dir = str(archive_run_dir)
+        restart_settings.run.resume_policy = "recompute"
         # Change adscen to force ATLAS container execution (cache miss) in Year 2017
         restart_settings.atlas.adscen = "custom_incentives"
 

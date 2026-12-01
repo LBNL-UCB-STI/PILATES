@@ -11,6 +11,8 @@ from consist import Artifact
 from pilates.workflows.artifact_keys import (
     ASIM_HOUSEHOLDS_IN,
     ASIM_LAND_USE_IN,
+    ASIM_MAPPED_BLOCKS,
+    ASIM_MAPPED_JOBS,
     ASIM_OMX_SKIMS,
     ASIM_PERSONS_IN,
     ATLAS_VEHICLES2_OUTPUT,
@@ -43,14 +45,35 @@ class LandUseState:
 
 
 @dataclass(frozen=True, slots=True)
+class AtlasContinuation:
+    """Explicit ATLAS sub-year continuation handoff bound through Consist."""
+
+    year: int
+    households_csv: (
+        ArtifactRef  # atlas_households_csv emitted by atlas_preprocess(year)
+    )
+    rdata_bundle: ArtifactRef  # atlas_continuation_<year> emitted by atlas_run(year)
+
+
+@dataclass(frozen=True, slots=True)
 class AtlasState:
     """ATLAS vehicle-ownership outputs and continuation artifacts."""
 
     vehicles: ArtifactRef | None = None
     households_with_cars: ArtifactRef | None = None
     hh_cars: ArtifactRef | None = None
-    rdata_bundle: ArtifactRef | None = None
+    continuation: AtlasContinuation | None = None
     last_simulated_year: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AsimZoneState:
+    """Prepared ONCE per outer forecast year by ``asim_align_zones`` (``archive_outputs=True``)."""
+
+    land_use_csv: ArtifactRef
+    mapped_jobs: ArtifactRef
+    mapped_blocks: ArtifactRef
+    skims_omx_in: ArtifactRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +114,7 @@ class SimState:
 
     land_use: LandUseState = field(default_factory=LandUseState)
     atlas: AtlasState = field(default_factory=AtlasState)
+    asim_zone: AsimZoneState | None = None
     demand: DemandState = field(default_factory=DemandState)
     network: NetworkState = field(default_factory=NetworkState)
     inexus_outputs: ArtifactRef | None = None
@@ -119,8 +143,17 @@ class SimState:
                 roles[f"vehicles_{yr}"] = self.atlas.vehicles
             if self.atlas.households_with_cars is not None:
                 roles[f"householdv_{yr}"] = self.atlas.households_with_cars
-            if self.atlas.rdata_bundle is not None:
-                roles[f"atlas_continuation_{yr}"] = self.atlas.rdata_bundle
+            if self.atlas.continuation is not None:
+                roles[f"atlas_continuation_{self.atlas.continuation.year}"] = (
+                    self.atlas.continuation.rdata_bundle
+                )
+
+        if self.asim_zone is not None:
+            roles[ASIM_LAND_USE_IN] = self.asim_zone.land_use_csv
+            roles[ASIM_MAPPED_JOBS] = self.asim_zone.mapped_jobs
+            roles[ASIM_MAPPED_BLOCKS] = self.asim_zone.mapped_blocks
+            if self.asim_zone.skims_omx_in is not None:
+                roles[ASIM_OMX_SKIMS] = self.asim_zone.skims_omx_in
 
         if self.demand.land_use_csv is not None:
             roles[ASIM_LAND_USE_IN] = self.demand.land_use_csv

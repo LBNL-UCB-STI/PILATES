@@ -355,22 +355,7 @@ ActivitySimRunOutputs.validators = (_ActivitySimRunOutputsValidator(),)
 
 
 def _activitysim_postprocess_requires_usim_output(context: ValidationContext) -> bool:
-    state = getattr(context, "state", None)
-    if state is not None:
-        stage_enum = getattr(state, "Stage", None)
-        land_use_stage = getattr(stage_enum, "land_use", "land_use")
-        is_enabled = getattr(state, "is_enabled", None)
-        if callable(is_enabled):
-            try:
-                return bool(is_enabled(land_use_stage))
-            except Exception:
-                return False
-
-    settings = getattr(context, "settings", None)
-    if settings is not None and is_land_use_enabled(settings):
-        return True
-
-    return False
+    return context.settings is not None and is_land_use_enabled(context.settings)
 
 
 class _ActivitySimPostprocessOutputsValidator:

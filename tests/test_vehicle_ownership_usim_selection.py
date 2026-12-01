@@ -78,9 +78,31 @@ def test_resolve_atlas_usim_datastore_path_accepts_artifact_like_explicit_value(
     assert resolved == explicit
 
 
-def test_select_atlas_datastore_prefers_multiyr_forecast_output_for_subyear():
+def test_select_atlas_datastore_prefers_multiyr_forecast_output_for_subyear(tmp_path):
+    from types import SimpleNamespace
+
+    from pilates.workflows.scope import StepScope
     from pilates.workflows.sim_state import LandUseState, SimState
-    from pilates.workflows.steps.atlas import _select_atlas_datastore_from_sim_state
+    from pilates.workflows.steps.atlas import _resolve_atlas_datastore_target
+
+    settings = SimpleNamespace(
+        run=SimpleNamespace(
+            start_year=2017,
+            end_year=2023,
+            models=SimpleNamespace(land_use="urbansim", vehicle_ownership="atlas"),
+        ),
+        urbansim=SimpleNamespace(
+            input_file_template="input_data_for_{year}_outputs.h5",
+            output_file_template="model_data_{year}.h5",
+        ),
+    )
+    scope = StepScope(
+        start_year=2017,
+        year=2019,
+        forecast_year=2019,
+        main_forecast_year=2023,
+    )
+    workspace = SimpleNamespace(get_usim_mutable_data_dir=lambda: str(tmp_path))
 
     input_for_2023 = consist.Artifact(
         key="usim_datastore_h5",
@@ -106,10 +128,13 @@ def test_select_atlas_datastore_prefers_multiyr_forecast_output_for_subyear():
         )
     )
 
-    selected = _select_atlas_datastore_from_sim_state(
+    use_base, _dest, selected = _resolve_atlas_datastore_target(
+        settings=settings,
+        state=scope,
+        workspace=workspace,
         sim_state=sim_state,
-        use_base_datastore=False,
-        expected_filename="model_data_2019.h5",
+        for_postprocess=False,
     )
 
+    assert use_base is False
     assert selected is model_2023

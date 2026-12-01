@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Tuple, Optional, TYPE_CHECKING, List, Dict, Any
 
 if TYPE_CHECKING:
-    from pilates.workflows.state import WorkflowState
+    from pilates.workflows.scope import StepScope
     from pilates.workspace import Workspace
 
 import numpy as np
@@ -245,7 +245,7 @@ class AtlasPreprocessor(GenericPreprocessor):
     def __init__(
         self,
         model_name: str,
-        state: "WorkflowState",
+        state: "StepScope",
     ):
         super().__init__(model_name, state)
 

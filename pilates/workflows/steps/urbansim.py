@@ -43,9 +43,8 @@ from pilates.workflows.contracts import (
     StepDefinition,
 )
 from pilates.workflows.sim_state import SimState
-from pilates.workflows.state_helpers import requires_prior_beam_skim_handoff
+from pilates.workflows.scope import StepScope, requires_prior_beam_skim_handoff
 from pilates.workspace import Workspace
-from pilates.workflows.state import WorkflowState
 
 from .shared import (
     _build_step_call_inputs,
@@ -79,7 +78,7 @@ def _urbansim_run_execution_options(
 def _urbansim_run_native_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
@@ -93,7 +92,7 @@ def _urbansim_run_native_output_paths(
 def _urbansim_postprocess_native_output_paths(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
@@ -125,7 +124,7 @@ def _urbansim_postprocess_native_output_paths(
 def _urbansim_population_source_path(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> Path:
     """Return the declared immutable snapshot destination for this forecast year."""
@@ -141,7 +140,7 @@ def _urbansim_population_source_path(
 def _resolve_urbansim_run_inputs(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     **_: Any,
@@ -186,7 +185,7 @@ def _resolve_urbansim_run_inputs(
 def _resolve_urbansim_postprocess_inputs(
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     sim_state: SimState | None = None,
     **_: Any,
@@ -242,7 +241,7 @@ def _native_urbansim_run(
     final_skims_omx: Path | None = None,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     urbansim_launch_context: UrbanSimLaunchContext,
 ) -> None:
@@ -318,7 +317,7 @@ def _native_urbansim_postprocess(
     usim_datastore_base_h5: Path | None = None,
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
 ) -> None:
     mutable_data_dir = Path(workspace.get_usim_mutable_data_dir())
@@ -381,7 +380,7 @@ def _project_urbansim_run(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> NativeUrbanSimRunOutputs:
@@ -407,7 +406,7 @@ def _project_urbansim_postprocess(
     outputs: Mapping[str, Any],
     *,
     settings: PilatesConfig,
-    state: WorkflowState,
+    state: StepScope,
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> NativeUrbanSimPostprocessOutputs:
@@ -448,7 +447,7 @@ URBANSIM_RUN = StepDefinition(
     input_contract=_URBANSIM_RUN_INPUT_CONTRACT,
     output_paths=_urbansim_run_native_output_paths,
     execution_options=_urbansim_run_execution_options,
-    cache_options=_metadata_cache_options(cache_hydration="outputs-requested"),
+    cache_options=_metadata_cache_options(),
     optional_output_keys=(USIM_FORECAST_OUTPUT,),
 )
 
