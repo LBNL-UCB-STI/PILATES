@@ -155,6 +155,45 @@ def test_resolve_atlas_run_inputs_requires_and_binds_continuation(
     assert call_inputs.inputs["prior_atlas_households_csv"] == valid_hh
     assert call_inputs.inputs["prior_atlas_rdata_bundle"] == valid_rdata
 
+    valid_blocks = tmp_path / "blocks_2017.csv"
+    valid_persons = tmp_path / "persons_2017.csv"
+    valid_res = tmp_path / "residential_2017.csv"
+    valid_jobs = tmp_path / "jobs_2017.csv"
+    full_state = SimState(
+        atlas=AtlasState(
+            continuation=AtlasContinuation(
+                year=2017,
+                households_csv=valid_hh,
+                rdata_bundle=valid_rdata,
+                prepared_inputs={
+                    "atlas_households_csv": valid_hh,
+                    "atlas_blocks_csv": valid_blocks,
+                    "atlas_persons_csv": valid_persons,
+                    "atlas_residential_csv": valid_res,
+                    "atlas_jobs_csv": valid_jobs,
+                },
+            )
+        )
+    )
+    full_inputs = _resolve_atlas_run_inputs(
+        settings=settings,
+        state=scope,
+        workspace=workspace,
+        sim_state=full_state,
+        prior_outputs=prepared,
+    )
+    prev_dir = Path(workspace.get_atlas_mutable_input_dir()) / "year2017"
+    assert full_inputs.inputs["prior_atlas_blocks_csv"] == valid_blocks
+    assert full_inputs.logical_destinations["prior_atlas_blocks_csv"] == (
+        prev_dir / "blocks.csv"
+    )
+    assert full_inputs.inputs["prior_atlas_persons_csv"] == valid_persons
+    assert full_inputs.logical_destinations["prior_atlas_persons_csv"] == (
+        prev_dir / "persons.csv"
+    )
+    assert full_inputs.inputs["prior_atlas_residential_csv"] == valid_res
+    assert full_inputs.inputs["prior_atlas_jobs_csv"] == valid_jobs
+
 
 def test_stage_and_verify_prior_atlas_continuation_copies_rdata_when_dir_exists(
     tmp_path: Path,

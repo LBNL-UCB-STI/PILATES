@@ -53,6 +53,7 @@ class AtlasContinuation:
         ArtifactRef  # atlas_households_csv emitted by atlas_preprocess(year)
     )
     rdata_bundle: ArtifactRef  # atlas_continuation_<year> emitted by atlas_run(year)
+    prepared_inputs: Mapping[str, ArtifactRef] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

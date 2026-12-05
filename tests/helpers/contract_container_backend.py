@@ -448,10 +448,21 @@ class ContractValidatingContainerBackend:
 
         if in_year >= 2015:
             prior_dir = input_root / f"year{in_year}"
-            for req_continuation in (
+            prior_required = [
                 "vehicles_output.RData",
                 "households_output.RData",
-            ):
+            ]
+            if out_year > in_year:
+                prior_required.extend(
+                    (
+                        "households.csv",
+                        "blocks.csv",
+                        "persons.csv",
+                        "residential.csv",
+                        "jobs.csv",
+                    )
+                )
+            for req_continuation in prior_required:
                 cpath = prior_dir / req_continuation
                 if not cpath.exists() or cpath.stat().st_size == 0:
                     raise FileNotFoundError(

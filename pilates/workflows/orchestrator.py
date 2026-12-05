@@ -537,6 +537,7 @@ def _execute_atlas_subyear(
         year=atlas_year,
         households_csv=prep_result.outputs["atlas_households_csv"],
         rdata_bundle=run_result.outputs[f"atlas_continuation_{atlas_year}"],
+        prepared_inputs=dict(prep_result.outputs),
     )
     sim_state = replace(
         sim_state,

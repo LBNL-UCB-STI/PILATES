@@ -61,6 +61,14 @@ logger = logging.getLogger(__name__)
 
 _ATLAS_HOUSEHOLDV_CSV_INPUT = "atlas_householdv_csv"
 _ATLAS_VEHICLES_CSV_INPUT = "atlas_vehicles_csv"
+_PRIOR_ATLAS_PREPARED_PARAMS: tuple[tuple[str, str], ...] = (
+    ("atlas_blocks_csv", "prior_atlas_blocks_csv"),
+    ("atlas_persons_csv", "prior_atlas_persons_csv"),
+    ("atlas_residential_csv", "prior_atlas_residential_csv"),
+    ("atlas_jobs_csv", "prior_atlas_jobs_csv"),
+    ("atlas_grave_csv", "prior_atlas_grave_csv"),
+    ("atlas_accessibility_csv", "prior_atlas_accessibility_csv"),
+)
 
 
 def _atlas_run_execution_options(
@@ -368,6 +376,19 @@ def _resolve_atlas_run_inputs(
         required_roles.extend(
             ("prior_atlas_households_csv", "prior_atlas_rdata_bundle")
         )
+        prev_prepared_paths = _atlas_prepared_input_paths_for_year(
+            settings=settings,
+            workspace=workspace,
+            year=prev_year,
+            start_year=int(state.start_year),
+        )
+        for prep_key, param_name in _PRIOR_ATLAS_PREPARED_PARAMS:
+            artifact_ref = continuation.prepared_inputs.get(prep_key)
+            dest_path = prev_prepared_paths.get(prep_key)
+            if artifact_ref is not None and dest_path is not None:
+                candidates[param_name] = artifact_ref
+                logical_destinations[param_name] = dest_path
+                optional_roles.append(param_name)
 
     launch_context = AtlasLaunchContext(
         input_root=Path(workspace.get_atlas_mutable_input_dir()),
@@ -489,6 +510,7 @@ def _stage_and_verify_prior_atlas_continuation(
     input_root: Path,
     prior_atlas_households_csv: Path | None,
     prior_atlas_rdata_bundle: Path | None,
+    prior_prepared_csvs: Mapping[str, Path | None] | None = None,
 ) -> None:
     """Stage prior subyear continuation files into ``input_root/year{prev}`` and assert."""
     if is_start_year(state, settings):
@@ -504,6 +526,13 @@ def _stage_and_verify_prior_atlas_continuation(
             or prior_atlas_households_csv.resolve() != dst_hh.resolve()
         ):
             shutil.copy2(prior_atlas_households_csv, dst_hh)
+    if prior_prepared_csvs:
+        for filename, src_path in prior_prepared_csvs.items():
+            if src_path is None or not src_path.is_file():
+                continue
+            dst_path = prev_dir / filename
+            if not dst_path.exists() or src_path.resolve() != dst_path.resolve():
+                shutil.copy2(src_path, dst_path)
     if prior_atlas_rdata_bundle is not None:
         for fname in ("vehicles_output.RData", "households_output.RData"):
             src = prior_atlas_rdata_bundle / fname
@@ -540,7 +569,21 @@ def _stage_and_verify_prior_atlas_continuation(
         "atlas_accessibility_csv": None,
         "prior_atlas_households_csv": None,
         "prior_atlas_rdata_bundle": None,
+        "prior_atlas_blocks_csv": None,
+        "prior_atlas_persons_csv": None,
+        "prior_atlas_residential_csv": None,
+        "prior_atlas_jobs_csv": None,
+        "prior_atlas_grave_csv": None,
+        "prior_atlas_accessibility_csv": None,
     },
+    optional_input_keys=(
+        "prior_atlas_blocks_csv",
+        "prior_atlas_persons_csv",
+        "prior_atlas_residential_csv",
+        "prior_atlas_jobs_csv",
+        "prior_atlas_grave_csv",
+        "prior_atlas_accessibility_csv",
+    ),
     schema_outputs=[],
     output_paths=_native_contract_output_paths(_atlas_run_native_output_paths),
     input_binding="paths",
@@ -557,18 +600,34 @@ def _native_atlas_run(
     atlas_accessibility_csv: Path | None = None,
     prior_atlas_households_csv: Path | None = None,
     prior_atlas_rdata_bundle: Path | None = None,
+    prior_atlas_blocks_csv: Path | None = None,
+    prior_atlas_persons_csv: Path | None = None,
+    prior_atlas_residential_csv: Path | None = None,
+    prior_atlas_jobs_csv: Path | None = None,
+    prior_atlas_grave_csv: Path | None = None,
+    prior_atlas_accessibility_csv: Path | None = None,
     *,
     settings: PilatesConfig,
     state: StepScope,
     workspace: Workspace,
     atlas_launch_context: AtlasLaunchContext,
 ) -> None:
+    step_years = int(get_setting(settings, "atlas.step_years", 2) or 2)
+    prev_year = int(state.forecast_year) - step_years
     _stage_and_verify_prior_atlas_continuation(
         settings=settings,
         state=state,
         input_root=atlas_launch_context.input_root,
         prior_atlas_households_csv=prior_atlas_households_csv,
         prior_atlas_rdata_bundle=prior_atlas_rdata_bundle,
+        prior_prepared_csvs={
+            "blocks.csv": prior_atlas_blocks_csv,
+            "persons.csv": prior_atlas_persons_csv,
+            "residential.csv": prior_atlas_residential_csv,
+            "jobs.csv": prior_atlas_jobs_csv,
+            "grave.csv": prior_atlas_grave_csv,
+            f"accessibility_{prev_year}_tract.csv": prior_atlas_accessibility_csv,
+        },
     )
     received_inputs = {
         "atlas_households_csv": atlas_households_csv,

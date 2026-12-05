@@ -2077,3 +2077,90 @@ def test_atlas_continuation_input_hydration_on_wiped_scratch_restart(
         # Verify the continuation files were hydrated into the pre-existing directory
         assert (precreated_prior_dir / "vehicles_output.RData").is_file()
         assert (precreated_prior_dir / "households_output.RData").is_file()
+
+
+def test_atlas_evolution_hydrates_cached_prior_subyear_on_wiped_scratch_restart(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When prior ATLAS sub-year is a cache hit on wiped-scratch restart, evolution
+    execution for the next sub-year must hydrate both ``.RData`` continuation outputs
+    and prior prepared CSVs (including ``blocks.csv``) into ``year{prev}/``.
+    """
+    from pilates.runtime import launcher
+    from pilates.workflows import orchestrator
+
+    real_run_supply_demand_loop = orchestrator._run_supply_demand_loop
+
+    env = build_micro_world(
+        tmp_path,
+        start_year=2015,
+        end_year=2021,
+        land_use_freq=2,
+        travel_model_freq=2,
+        vehicle_ownership_freq=2,
+        supply_demand_iters=1,
+        max_year_intervals=3,
+        database_enabled=True,
+        enable_archive_copy=True,
+    )
+
+    def _interrupt_after_2015_supply_demand(**kwargs):
+        year = kwargs["year"]
+        result = real_run_supply_demand_loop(**kwargs)
+        if year == 2015:
+            raise RuntimeError("Simulated node crash at end of Year 2015")
+        return result
+
+    with ContractValidatingContainerBackend() as backend:
+        monkeypatch.setattr(
+            orchestrator,
+            "_run_supply_demand_loop",
+            _interrupt_after_2015_supply_demand,
+        )
+        with pytest.raises(
+            RuntimeError, match="Simulated node crash at end of Year 2015"
+        ):
+            launcher.main(settings=env.settings)
+
+        archive_run_dir = _latest_run_dir(env.paths.archive_root)
+        pre_restart_count = len(backend.invocations)
+        assert pre_restart_count == 6
+
+        monkeypatch.setattr(
+            orchestrator, "_run_supply_demand_loop", real_run_supply_demand_loop
+        )
+        shutil.rmtree(env.paths.scratch_root)
+        env.paths.scratch_root.mkdir(parents=True, exist_ok=True)
+
+        restart_scratch = env.paths.scratch_root / archive_run_dir.name
+        precreated_prior_dir = restart_scratch / "atlas" / "atlas_input" / "year2017"
+        precreated_prior_dir.mkdir(parents=True, exist_ok=True)
+
+        restart_settings = env.settings.model_copy(deep=True)
+        restart_settings.runtime.options.run_dir = str(archive_run_dir)
+        restart_settings.run.resume_policy = "recompute"
+
+        launcher.main(settings=restart_settings)
+
+        post_restart_invocations = backend.invocations[pre_restart_count:]
+        restarted_atlas_invocations = [
+            inv for inv in post_restart_invocations if inv.model_name == "atlas"
+        ]
+        # Only 2019 and 2021 should run; 2015 and 2017 must remain cache hits.
+        assert len(restarted_atlas_invocations) == 2
+        assert all(
+            "--outyear" in inv.command
+            and inv.command[inv.command.index("--outyear") + 1] in {"2019", "2021"}
+            for inv in restarted_atlas_invocations
+        )
+        for fname in (
+            "households.csv",
+            "blocks.csv",
+            "persons.csv",
+            "residential.csv",
+            "jobs.csv",
+            "vehicles_output.RData",
+            "households_output.RData",
+        ):
+            assert (precreated_prior_dir / fname).is_file()
