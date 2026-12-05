@@ -253,7 +253,7 @@ def asim_stage_pop_output_paths(
     workspace: Workspace,
     step_inputs: StepCallInputs | None = None,
 ) -> Dict[str, Any]:
-    """Declare per-iteration population staging outputs (scratch, unarchived)."""
+    """Declare per-iteration population staging outputs."""
     del settings, state, step_inputs
     asim_data_dir = Path(workspace.get_asim_mutable_data_dir())
     return {
@@ -1682,7 +1682,7 @@ activitysim_preprocess = StepDefinition(
     outputs=activitysim_preprocess_output_paths,
     execution_options=_activitysim_execution_options,
     cache_options=_metadata_cache_options(),
-    archive_outputs=False,
+    archive_outputs=True,
 )
 asim_align_zones = StepDefinition(
     name="asim_align_zones",
@@ -1704,7 +1704,7 @@ asim_stage_pop = StepDefinition(
     outputs=asim_stage_pop_output_paths,
     execution_options=_activitysim_execution_options,
     cache_options=_metadata_cache_options(),
-    archive_outputs=False,
+    archive_outputs=True,
 )
 activitysim_run = StepDefinition(
     name="activitysim_run",

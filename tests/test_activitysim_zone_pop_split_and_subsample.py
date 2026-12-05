@@ -118,8 +118,10 @@ def test_enrollment_tables_fails_fast_offline_and_writes_only_to_workspace(
 
 
 def test_asim_align_zones_and_stage_pop_split_flags_and_cadence(tmp_path: Path) -> None:
+    from pilates.workflows.steps import STEP_DEFINITIONS
+
     assert asim_align_zones.archive_outputs is True
-    assert asim_stage_pop.archive_outputs is False
+    assert asim_stage_pop.archive_outputs is True
 
     settings = load_config(SFBAY_CFG)
     settings.run.models.land_use = None
@@ -135,6 +137,8 @@ def test_asim_align_zones_and_stage_pop_split_flags_and_cadence(tmp_path: Path) 
 
     plan = plan_pilates(settings, include_postprocessing=False)
     step_names = [step.step_name for step in plan.steps]
+    assert all(STEP_DEFINITIONS[name].archive_outputs for name in step_names)
+    assert all(defn.archive_outputs for defn in STEP_DEFINITIONS.values())
     assert step_names == [
         "asim_align_zones",
         "asim_stage_pop",
