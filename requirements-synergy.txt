@@ -1,7 +1,6 @@
 # Optional dependencies for PILATES Synergy (DEMOS + popdelta + polaris-tenure)
 #
-# NOTE: popdelta, synergy-schema, and polaris-tenure are unreleased multi-lab
-# packages currently pending LBNL IPO open-source clearance. They are NOT published
+# NOTE: popdelta, synergy-schema, and polaris-tenure are NOT published
 # to PyPI. They must be installed as editable checkouts from sibling git repositories.
 #
 # RECOMMENDED INSTALLATION (from PILATES root with PILATES env active):

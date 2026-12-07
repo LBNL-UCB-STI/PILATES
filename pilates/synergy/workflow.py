@@ -124,7 +124,10 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
                 "households": init_stage_dir / "households.parquet",
             },
             depends_on=tenure_depends,
-            execution_options=ExecutionOptions(input_binding="paths"),
+            execution_options=ExecutionOptions(
+                input_binding="paths",
+                runtime_kwargs={"output_dir": cfg.output_dir / "tenure_2010"},
+            ),
             outputs=["persons", "households"],
             config={"forecast_year": 2010, **init_digests},
             year=2010,
@@ -186,17 +189,20 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
 
             print(f"\n--- {forecast_year}: polaris-tenure step (update) ---")
             t1 = time.perf_counter()
-            persons_out = sim_result.outputs["persons"].path
-            households_out = sim_result.outputs["households"].path
             tenure_result = sc.run(
                 name=f"polaris_tenure_{forecast_year}",
                 fn=update_tenure_step,
                 inputs={
-                    "persons": Path(persons_out),
-                    "households": Path(households_out),
+                    "persons": sim_result.outputs["persons"],
+                    "households": sim_result.outputs["households"],
                 },
                 depends_on=tenure_depends,
-                execution_options=ExecutionOptions(input_binding="paths"),
+                execution_options=ExecutionOptions(
+                    input_binding="paths",
+                    runtime_kwargs={
+                        "output_dir": cfg.output_dir / f"tenure_{forecast_year}"
+                    },
+                ),
                 outputs=["persons", "households"],
                 config={"forecast_year": forecast_year},
                 year=forecast_year,
