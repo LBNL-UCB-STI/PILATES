@@ -1,9 +1,27 @@
 # Optional dependencies for PILATES Synergy (DEMOS + popdelta + polaris-tenure)
-# Install into your PILATES environment via:
+#
+# NOTE: popdelta, synergy-schema, and polaris-tenure are unreleased multi-lab
+# packages currently pending LBNL IPO open-source clearance. They are NOT published
+# to PyPI. They must be installed as editable checkouts from sibling git repositories.
+#
+# RECOMMENDED INSTALLATION (from PILATES root with PILATES env active):
+#
+#     pip install pandera
+#     pip install -e ../popdelta
+#     pip install -e ../synergy-schema
+#     pip install --no-deps -e ../polaris-tenure
+#
+# (Note: polaris-tenure is installed with --no-deps because its pyproject.toml
+#  declares a direct git URL for popdelta which conflicts with local editable popdelta
+#  in pip's dependency resolver. All its other dependencies—numpy, pandas, pandera,
+#  matplotlib—are already satisfied by PILATES and pandera above).
+#
+# Alternatively, if installing via this requirements file:
 #     pip install -r requirements-synergy.txt
-# Or install in editable mode from sibling clones:
-#     pip install -e ../popdelta -e ../synergy-schema -e ../polaris-tenure
+#     pip install --no-deps -e ../polaris-tenure
 
-popdelta>=0.1.0
-synergy-schema>=0.1.0
-polaris-tenure>=0.1.0
+pandera>=0.18
+pyarrow>=25.0.1,<26.0.0
+-e ../popdelta
+-e ../synergy-schema
+

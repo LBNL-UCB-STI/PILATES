@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 import pytest
 
 from pilates.synergy.config import SynergyConfig
@@ -165,10 +166,20 @@ def test_synergy_config_paths(tmp_path: Path) -> None:
     assert config.year_chain == ((2010, 2011), (2011, 2012))
 
 
-def test_check_synergy_dependencies() -> None:
-    # In this environment without popdelta/synergy_schema/polaris_tenure,
-    # calling check_synergy_dependencies should raise ImportError with actionable help.
+def test_check_synergy_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    # When packages are present, check_synergy_dependencies succeeds
+    assert check_synergy_dependencies() is None
+
+    # When a package is missing, it raises ImportError with actionable instructions
+    real_find_spec = importlib.util.find_spec
+
+    def mock_find_spec(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "popdelta":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", mock_find_spec)
     with pytest.raises(
-        ImportError, match="Missing required PILATES Synergy dependencies"
+        ImportError, match="Missing required PILATES Synergy dependencies: popdelta"
     ):
         check_synergy_dependencies()

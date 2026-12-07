@@ -49,10 +49,13 @@ def check_synergy_dependencies() -> None:
         missing_str = ", ".join(missing)
         raise ImportError(
             f"Missing required PILATES Synergy dependencies: {missing_str}.\n"
-            "To install them, run:\n"
-            "    pip install -r requirements-synergy.txt\n"
-            "Or install from sibling repository clones:\n"
-            "    pip install -e ../popdelta -e ../synergy-schema -e ../polaris-tenure"
+            "These packages are unreleased multi-lab packages and not yet on PyPI.\n"
+            "To install them into your PILATES environment from sibling clones, run:\n"
+            "    pip install pandera\n"
+            "    pip install -e ../popdelta\n"
+            "    pip install -e ../synergy-schema\n"
+            "    pip install --no-deps -e ../polaris-tenure\n"
+            "(or via requirements-synergy.txt after cloning sibling repos)"
         )
 
 

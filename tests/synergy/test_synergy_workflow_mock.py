@@ -166,8 +166,19 @@ def test_commit_run_outputs_new(tmp_path: Path) -> None:
     assert "households_digest" in manifest["metadata"]
 
 
-def test_run_synergy_workflow_checks_dependencies(tmp_path: Path) -> None:
+def test_run_synergy_workflow_checks_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from pilates.synergy.workflow import run_synergy_workflow
+
+    def mock_check() -> None:
+        raise ImportError(
+            "Missing required PILATES Synergy dependencies: popdelta, synergy_schema, polaris_tenure."
+        )
+
+    monkeypatch.setattr(
+        "pilates.synergy.workflow.check_synergy_dependencies", mock_check
+    )
 
     cfg = SynergyConfig(workspace_dir=tmp_path / "ws")
     with pytest.raises(
