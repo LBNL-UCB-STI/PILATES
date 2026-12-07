@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from filecmp import cmp
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -11,12 +12,14 @@ import shutil
 import subprocess
 from unittest.mock import patch
 
+import duckdb
 import numpy as np
 import pandas as pd
 import yaml
 
 from pilates.config import resolve_config_dict, validate_config
 from pilates.generic.runner import GenericRunner
+from pilates.impacts.delta_baseline import BASELINE_CONTAINER_FILE
 from pilates.impacts.settings_bridge import (
     BEAM_OUTPUT_CONTAINER_DIR,
     WORKSPACE_CONTAINER_DIR,
@@ -26,6 +29,8 @@ from pilates.workflows.artifact_keys import (
     BEAM_EMISSIONS_SKIMS,
     BEAM_NETWORK_FINAL,
     BEAM_R5_OSM_FILE,
+    IMPACTS_DELTA_BASELINE,
+    IMPACTS_DELTA_CONCENTRATIONS,
 )
 from scripts.run_impacts_container_smoke import (
     check_dispersion_outputs,
@@ -46,10 +51,13 @@ PRESIM_ACTIVITIES = Path(
     f"impacts/output/impacts_presim--sfbay--{RUN_LABEL}/activities"
 )
 SETTINGS_DIR = Path("impacts/output/settings") / RUN_LABEL
+DELTA_POLLUTANTS = ["TotalPM25", "PrimaryPM25", "SecondaryPM25", "BC", "NO2"]
 logger = logging.getLogger(__name__)
 
 
-def run_live_smoke(root: Path, *, impacts_image: str) -> None:
+def run_live_smoke(
+    root: Path, *, impacts_image: str, delta_baseline: Path | None = None
+) -> None:
     docker = require_docker()
     workspace = root / f"pilates-run--sfbay--{RUN_NAME}"
     config = resolve_config_dict(BASE_SETTINGS)
@@ -127,6 +135,20 @@ def run_live_smoke(root: Path, *, impacts_image: str) -> None:
             },
         },
     )
+    baseline = published = None
+    if delta_baseline is not None:
+        # Halve the reference so a repeated BEAM run still has nonzero, signed deltas.
+        table = pd.read_parquet(delta_baseline)
+        table[DELTA_POLLUTANTS] /= 2
+        baseline = root / "delta-baseline/reference.parquet"
+        baseline.parent.mkdir()
+        table.to_parquet(baseline, index=False)
+        config["impacts"]["delta_baseline"] = {
+            "source_uri": str(baseline),
+            "sha256": sha256(baseline.read_bytes()).hexdigest(),
+        }
+        published = root / "published"
+        config["run"]["publish_archive_to"] = str(published)
     settings = validate_config(config)
     postsim_mounts: dict[str, tuple[Path, str]] = {}
 
@@ -189,6 +211,9 @@ def run_live_smoke(root: Path, *, impacts_image: str) -> None:
     with patch.object(GenericRunner, "run_container", staticmethod(run_docker)):
         run_pilates(settings=settings)
     check_live_outputs(workspace, postsim_mounts, population_source)
+    if baseline is not None:
+        check_delta_outputs(workspace, postsim_mounts, baseline)
+        check_published_archive(workspace, published / workspace.name)
 
 
 def workspace_path(workspace: Path, container_path: str) -> Path:
@@ -451,6 +476,81 @@ def check_live_outputs(
     )
 
 
+def check_delta_outputs(
+    workspace: Path, postsim_mounts: dict[str, tuple[Path, str]], baseline: Path
+) -> None:
+    host, mode = postsim_mounts[BASELINE_CONTAINER_FILE]
+    if mode != "ro" or not host.samefile(baseline):
+        raise RuntimeError("Postsim must mount the selected delta baseline read-only.")
+    postsim = workspace / f"impacts/output/impacts-postsim--sfbay--{RUN_LABEL}"
+    key = "aermod_cell_id"
+    current, reference, delta = (
+        pd.read_parquet(path).set_index(key, verify_integrity=True).sort_index()
+        for path in (
+            postsim / "exposure/beam_concentration_distribution.parquet",
+            baseline,
+            postsim / "postprocess/delta_concentrations/concentration_delta.parquet",
+        )
+    )
+    if (
+        not delta.index.equals(current.index)
+        or not current.index.isin(reference.index).all()
+    ):
+        raise RuntimeError("Delta, current, and baseline grid cells do not match.")
+    expected = (
+        current[DELTA_POLLUTANTS] - reference.loc[current.index, DELTA_POLLUTANTS]
+    )
+    actual = delta[[f"{name}_delta" for name in DELTA_POLLUTANTS]].to_numpy()
+    if not np.isfinite(actual).all() or not np.allclose(
+        actual, expected.to_numpy(), rtol=1e-9, atol=1e-15
+    ):
+        raise RuntimeError("IMPACTS deltas must equal current minus baseline.")
+    if not (actual.sum(axis=0) > 0).all():
+        raise RuntimeError("Deltas against the halved baseline must be positive.")
+    print(f"Verified current minus baseline for {len(delta):,} grid cells.")
+
+
+def check_published_archive(source: Path, published: Path) -> None:
+    # Promotion updates the database and writes the recovery-location sidecars after
+    # copying the run. The database holds the same locations and is checked below.
+    files = [
+        path.relative_to(source)
+        for path in source.rglob("*")
+        if path.is_file()
+        and path.relative_to(source).parts[0] != ".consist"
+        and not path.name.endswith(".locations.json")
+    ]
+    different = [
+        str(path)
+        for path in files
+        if not (published / path).is_file()
+        or not cmp(source / path, published / path, shallow=False)
+    ]
+    if not files or different:
+        raise RuntimeError(f"Published archive differs from the run: {different[:5]}")
+    with duckdb.connect(
+        str(published / ".consist/provenance.duckdb"), read_only=True
+    ) as db:
+        status = db.execute(
+            "SELECT status FROM run WHERE id = ?", [source.name]
+        ).fetchone()
+        links = db.execute(
+            """SELECT a.key, l.direction FROM run_artifact_link l
+            JOIN artifact a ON a.id = l.artifact_id JOIN run r ON r.id = l.run_id
+            WHERE r.model_name = 'impacts_postsim' AND r.status = 'completed'"""
+        ).fetchall()
+    if status != ("completed",):
+        raise RuntimeError(f"Published Consist run is not completed: {status}")
+    for key, direction in (
+        (IMPACTS_DELTA_BASELINE, "input"),
+        (IMPACTS_DELTA_CONCENTRATIONS, "output"),
+    ):
+        # Consist may add the year and iteration to artifact keys.
+        if not any(k.startswith(key) and d == direction for k, d in links):
+            raise RuntimeError(f"Postsim did not record {key} as an {direction}.")
+    print(f"Verified {len(files):,} published files and the Consist database.")
+
+
 def check_emissions_mass(read_output, county: pd.DataFrame) -> None:
     pollutants = ("NH3", "NOx", "PM25", "SOx", "ROG", "BC")
     columns = [f"tons_per_year_{pollutant}" for pollutant in pollutants]
@@ -483,12 +583,19 @@ def main() -> None:
         required=True,
         help="IMPACTS image with generated-fleet manifest support.",
     )
+    parser.add_argument(
+        "--delta-baseline",
+        type=Path,
+        help="beam_concentration_distribution.parquet from an earlier live test. "
+        "Also checks the delta comparison and automatic archive publication.",
+    )
     args = parser.parse_args()
     try:
         with smoke_run_directory("impacts-live-sf") as directory:
             run_live_smoke(
                 directory,
                 impacts_image=args.impacts_image,
+                delta_baseline=args.delta_baseline,
             )
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"IMPACTS live Docker smoke test failed: {exc}") from exc

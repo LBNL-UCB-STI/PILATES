@@ -19,7 +19,8 @@ beam:
   extra_jvm_args: ${BEAM_EXTRA_JVM_ARGS}
 impacts:
   # delta_baseline:
-  #   source_uri: /clusterfs/beem-core-data-nfs/pilates-outputs/<baseline-run>
+  #   # v0.2.5 requires a Parquet file. Folder sources need a newer image.
+  #   source_uri: /path/to/exposure/beam_concentration_distribution.parquet
   local_input_folder: impacts/impacts_input
   local_output_folder: impacts/impacts_output
   local_inmap_data_folder: ${IMPACTS_INMAP_DATA_DIR}

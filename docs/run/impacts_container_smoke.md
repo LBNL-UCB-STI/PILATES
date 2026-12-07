@@ -79,6 +79,12 @@ PBF, PILATES passes the existing `/app/workspace` paths for files in the current
 workspace and uses read-only mounts under `/app/impacts_postsim_inputs` for files
 elsewhere. The live test checks the original files used by these mounts.
 
+To also check the delta comparison and automatic archive publication, pass
+`--delta-baseline` with the `exposure/beam_concentration_distribution.parquet`
+from an earlier live test. The test halves a copy of that file, checks that each
+delta equals current minus baseline, and compares the published archive with
+the run.
+
 R5 builds from one street network file. PILATES selects the first PBF by
 filename in the configured R5 directory and logs any VEX files it excludes
 from the launch copy. PILATES allows a VEX-only directory for BEAM-only runs
