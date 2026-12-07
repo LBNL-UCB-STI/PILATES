@@ -85,6 +85,8 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
     ensure_genesis_store(base_tables_path, popdelta_dir)
     store = PopulationStore(popdelta_dir)
 
+    # [Without Consist] No Tracker, mounts, scenario, or schema dependency tracking needed;
+    # you would just call the functions and subprocess.run(...) directly in a loop.
     mounts = {
         "inputs": str(cfg.data_input_dir),
         "config": str(cfg.config_dir),
@@ -115,6 +117,14 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
         )
 
         print("\n--- 2010: polaris-tenure step (init) ---")
+        # [Without Consist]
+        # init_outputs = init_tenure_step(
+        #     persons=init_stage_dir / "persons.parquet",
+        #     households=init_stage_dir / "households.parquet",
+        #     forecast_year=2010,
+        #     output_dir=cfg.output_dir / "tenure_2010",
+        # )
+        # prev_delta = commit_outputs_to_popdelta(store, "tenure_2010", init_outputs, column_action="add")
         t0 = time.perf_counter()
         init_result = sc.run(
             name="polaris_tenure_2010",
@@ -149,6 +159,16 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             out_year_dir = cfg.output_dir / f"year_{forecast_year}"
 
             t0 = time.perf_counter()
+            # [Without Consist]
+            # subprocess.run(
+            #     [str(cfg.demos_python), "-u", str(cfg.demos_code_dir / "simulate.py"), "-cfg", str(cfg.config_dir / config_name)],
+            #     cwd=ws, check=True,
+            # )
+            # sim_outputs = {
+            #     "persons": out_year_dir / "persons.parquet",
+            #     "households": out_year_dir / "households.parquet",
+            # }
+            # commit_outputs_to_popdelta(store, f"year_{forecast_year}", sim_outputs)
             sim_result = sc.exec(
                 name=f"demos_simulate_{forecast_year}",
                 argv=[
@@ -188,6 +208,14 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             commit_run_outputs(store, f"year_{forecast_year}", sim_result)
 
             print(f"\n--- {forecast_year}: polaris-tenure step (update) ---")
+            # [Without Consist]
+            # tenure_outputs = update_tenure_step(
+            #     persons=sim_outputs["persons"],
+            #     households=sim_outputs["households"],
+            #     forecast_year=forecast_year,
+            #     output_dir=cfg.output_dir / f"tenure_{forecast_year}",
+            # )
+            # prev_delta = commit_outputs_to_popdelta(store, f"tenure_{forecast_year}", tenure_outputs, column_action="replace")
             t1 = time.perf_counter()
             tenure_result = sc.run(
                 name=f"polaris_tenure_{forecast_year}",

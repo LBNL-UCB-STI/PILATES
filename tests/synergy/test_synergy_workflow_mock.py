@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 import pandas as pd
 import pytest
+from consist import Artifact, Run, RunResult
 
 from pilates.synergy.config import SynergyConfig
 from pilates.synergy.steps import (
@@ -77,21 +78,6 @@ class DummyStore:
         return self.pop
 
 
-class DummyArtifact:
-    def __init__(self, path: Path, run_id: str = "run_abc") -> None:
-        self.path = path
-        self.run_id = run_id
-
-
-class DummyRunResult:
-    def __init__(
-        self, outputs: dict[str, Any], cache_hit: bool = False, run_id: str = "run_abc"
-    ) -> None:
-        self.outputs = outputs
-        self.cache_hit = cache_hit
-        self.run_id = run_id
-
-
 def test_read_parquet_table(tmp_path: Path) -> None:
     p_path = tmp_path / "persons.parquet"
     df = pd.DataFrame({"person_id": [1, 2], "age": [30, 45]})
@@ -148,8 +134,14 @@ def test_commit_run_outputs_new(tmp_path: Path) -> None:
 
     pop = DummyPopulation(p_df, hh_df)
     store = DummyStore(tmp_path, pop)
-    run_result = DummyRunResult(
-        outputs={"persons": DummyArtifact(p_file), "households": DummyArtifact(hh_file)}
+    run_result = RunResult(
+        run=Run(id="run_abc", model_name="test", config_hash="", git_hash=""),
+        outputs={
+            "persons": Artifact(key="persons", uri=str(p_file), driver="parquet"),
+            "households": Artifact(
+                key="households", uri=str(hh_file), driver="parquet"
+            ),
+        },
     )
 
     committed_name = commit_run_outputs(

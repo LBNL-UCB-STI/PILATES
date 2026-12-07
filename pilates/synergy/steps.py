@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional, Protocol
+from typing import Any, Dict, Literal, Optional
 
 import numpy as np
 import pandas as pd
+from consist import RunResult
 from consist.digest import digest_table
 
 from pilates.synergy.workarounds import (
@@ -49,37 +50,6 @@ except ImportError:
     project_demos_to_polaris_tenure = None  # type: ignore[assignment]
 
 
-class ArtifactLike(Protocol):
-    """Protocol for objects representing an artifact with a filesystem path."""
-
-    @property
-    def path(self) -> Path | str: ...
-
-
-def _extract_path(item: Any) -> Path:
-    """Extract a Path from a Path, str, or ArtifactLike object."""
-    if isinstance(item, Path):
-        return item
-    if isinstance(item, str):
-        return Path(item)
-    try:
-        return Path(item.path)
-    except AttributeError as err:
-        raise TypeError(f"Cannot extract file path from object: {item!r}") from err
-
-
-def _extract_run_id(run_result: Any) -> str:
-    """Extract run ID string from Consist RunResult or mock."""
-    try:
-        return str(run_result.run.id)
-    except AttributeError:
-        pass
-    try:
-        return str(run_result.run_id)
-    except AttributeError:
-        return "unknown_run"
-
-
 def read_demos_h5_table(h5_path: Path, key: str, id_col: str) -> pd.DataFrame:
     """Read initial base table from PyTables HDF5, ensuring primary key is a column."""
     df = pd.read_hdf(h5_path, key=key)
@@ -92,6 +62,7 @@ def read_parquet_table(parquet_path: Path, id_col: str) -> pd.DataFrame:
     return df.reset_index(names=id_col) if id_col not in df.columns else df
 
 
+# [Without Consist] demos_inputs() is unnecessary; nothing tracks calibration CSVs/TOMLs.
 def demos_inputs(
     config_dir: Path, data_input_dir: Path, config_name: str
 ) -> Dict[str, Path]:
@@ -108,6 +79,7 @@ def demos_inputs(
     return inputs
 
 
+# [Without Consist] Returns None (no input_*_digest dict needed for cache keys).
 def stage_parquet_from_popdelta(
     store: Any, prev_delta: str, dest_dir: Path
 ) -> Dict[str, str]:
@@ -124,6 +96,8 @@ def stage_parquet_from_popdelta(
     }
 
 
+# [Without Consist] Just checks `if (popdelta_dir / "store.json").is_file(): return`
+# with no ctd1 digest verification against small_example_tables.h5.
 def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
     """Genesis commit: creates or verifies the 2010 base popdelta store."""
     if not base_tables_path.is_file():
@@ -157,21 +131,36 @@ def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
     init_manifest.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
 
 
+# [Without Consist] Takes `outputs: dict[str, Path]` instead of `RunResult`, and without
+# `digest_table` / `consist_run_id` it becomes a blind "skip if exists, else commit":
+#
+# def commit_outputs_to_popdelta(store, delta_name, outputs, column_action=None) -> str:
+#     if delta_name_for(store, delta_name):
+#         return delta_name  # cannot detect if outputs diverged from existing delta
+#     persons = read_parquet_table(outputs["persons"], id_col="person_id")
+#     households = read_parquet_table(outputs["households"], id_col="household_id")
+#     store.create_delta(delta_name)
+#     if column_action is not None:
+#         store.add_to_current_delta("persons", columns={column_action: persons})
+#         store.add_to_current_delta("households", columns={column_action: households})
+#     else:
+#         store.add_to_current_delta("persons", table_data=persons)
+#         store.add_to_current_delta("households", table_data=households)
+#     store.commit_current_delta()
+#     return delta_name
 def commit_run_outputs(
     store: Any,
     delta_name: str,
-    run_result: Any,
+    run_result: RunResult,
     column_action: Optional[Literal["add", "replace"]] = None,
 ) -> str:
     """Validate ctd1 digests against an existing delta or commit Consist run outputs."""
-    p_out = run_result.outputs["persons"]
-    hh_out = run_result.outputs["households"]
-    persons_path = _extract_path(p_out)
-    households_path = _extract_path(hh_out)
+    persons_path = Path(run_result.outputs["persons"].path)
+    households_path = Path(run_result.outputs["households"].path)
 
     persons = read_parquet_table(persons_path, id_col="person_id")
     households = read_parquet_table(households_path, id_col="household_id")
-    consist_run_id = _extract_run_id(run_result)
+    consist_run_id = str(run_result.run.id)
 
     matched = delta_name_for(store, delta_name)
     if matched:
