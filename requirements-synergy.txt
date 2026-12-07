@@ -1,0 +1,9 @@
+# Optional dependencies for PILATES Synergy (DEMOS + popdelta + polaris-tenure)
+# Install into your PILATES environment via:
+#     pip install -r requirements-synergy.txt
+# Or install in editable mode from sibling clones:
+#     pip install -e ../popdelta -e ../synergy-schema -e ../polaris-tenure
+
+popdelta>=0.1.0
+synergy-schema>=0.1.0
+polaris-tenure>=0.1.0
