@@ -55,14 +55,14 @@ cd ~/git
 # 1. DEMOS with native Parquet I/O support
 git clone git@github.com:NatLabRockies/DEMOS.git -b feat/parquet-io
 
-# 2. popdelta with state-tree replay
-git clone git@github.com:National-Mobility-Data-Platform/popdelta.git -b state-tree-play-commits
+# 2. popdelta with state-tree replay (zneedell fork of jamiecook/popdelta)
+git clone git@github.com:zneedell/popdelta.git -b state-tree-play-commits
 
 # 3. polaris-tenure (POLARIS residential and employment duration models)
-git clone git@github.com:National-Mobility-Data-Platform/polaris-tenure.git
+git clone git@github.com:jamiecook/polaris-tenure.git
 
 # 4. (Optional) synergy-schema — if not installed, PILATES Synergy uses a built-in fallback projection
-# git clone git@github.com:National-Mobility-Data-Platform/synergy-schema.git
+# git clone git@github.com:LBNL-UCB-STI/synergy-schema.git
 ```
 
 ### 3. Install Synergy Dependencies into PILATES
