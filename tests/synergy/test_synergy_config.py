@@ -8,6 +8,7 @@ import pytest
 
 from pilates.synergy.config import SynergyConfig
 from pilates.synergy.workarounds import (
+    REQUIRED_SYNERGY_PACKAGES,
     check_synergy_dependencies,
     delta_name_for,
     demos_code_inputs,
@@ -167,10 +168,20 @@ def test_synergy_config_paths(tmp_path: Path) -> None:
 
 
 def test_check_synergy_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
-    # When packages are present, check_synergy_dependencies succeeds
-    assert check_synergy_dependencies() is None
+    # In CI without unreleased sibling packages, check_synergy_dependencies raises
+    # ImportError with instructions. In an environment with packages installed, it succeeds.
+    all_present = all(
+        importlib.util.find_spec(pkg) is not None for pkg in REQUIRED_SYNERGY_PACKAGES
+    )
+    if all_present:
+        assert check_synergy_dependencies() is None
+    else:
+        with pytest.raises(
+            ImportError, match="Missing required PILATES Synergy dependencies"
+        ):
+            check_synergy_dependencies()
 
-    # When a package is missing, it raises ImportError with actionable instructions
+    # When a required package is missing (simulated via monkeypatch), it always raises
     real_find_spec = importlib.util.find_spec
 
     def mock_find_spec(name: str, *args: Any, **kwargs: Any) -> Any:
