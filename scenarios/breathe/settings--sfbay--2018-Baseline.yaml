@@ -5,6 +5,7 @@ run:
   # publish_archive_to: /clusterfs/beem-core-data-nfs/pilates-outputs
   models:
     impacts: impacts
+    # sphere: sphere  # needs a sphere image and the sphere section below
 infrastructure:
   # v0.2.5 reads the staged raw UrbanSim HDF5 for exposure.
   docker_images:
@@ -17,6 +18,8 @@ beam:
   config: scenarios/breathe/pilates--sfbay--2018-Baseline.conf
   scenario_folder: urbansim/atlas-2019
   extra_jvm_args: ${BEAM_EXTRA_JVM_ARGS}
+# sphere:
+#   baseline_outcomes_file: ${SPHERE_BASELINE_OUTCOMES}
 impacts:
   # delta_baseline:
   #   # v0.2.5 requires a Parquet file. Folder sources need a newer image.

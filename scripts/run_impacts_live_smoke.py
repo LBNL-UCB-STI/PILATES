@@ -51,12 +51,17 @@ PRESIM_ACTIVITIES = Path(
     f"impacts/output/impacts_presim--sfbay--{RUN_LABEL}/activities"
 )
 SETTINGS_DIR = Path("impacts/output/settings") / RUN_LABEL
+SPHERE_TRACT = "06075011700"
 DELTA_POLLUTANTS = ["TotalPM25", "PrimaryPM25", "SecondaryPM25", "BC", "NO2"]
 logger = logging.getLogger(__name__)
 
 
 def run_live_smoke(
-    root: Path, *, impacts_image: str, delta_baseline: Path | None = None
+    root: Path,
+    *,
+    impacts_image: str,
+    delta_baseline: Path | None = None,
+    sphere_image: str | None = None,
 ) -> None:
     docker = require_docker()
     workspace = root / f"pilates-run--sfbay--{RUN_NAME}"
@@ -135,6 +140,20 @@ def run_live_smoke(
             },
         },
     )
+    expected_h5 = FIXTURE / "population/model_data_2018.h5"
+    if sphere_image is not None:
+        # The fixture numbers its blocks 1 to 8. SPHERE needs census block IDs.
+        for name in ("households", "blocks"):
+            table = pd.read_hdf(population_source, f"/{YEAR}/{name}")
+            table["block_id"] = f"{SPHERE_TRACT}100" + table["block_id"].astype(str)
+            table.to_hdf(population_source, key=f"/{YEAR}/{name}")
+        expected_h5 = root / "expected-population.h5"
+        shutil.copy2(population_source, expected_h5)
+        rates = root / "sphere-rates.csv"
+        write_made_up_rates(rates)
+        config["run"]["models"]["sphere"] = "sphere"
+        config["infrastructure"]["docker_images"]["sphere"] = sphere_image
+        config["sphere"] = {"baseline_outcomes_file": str(rates)}
     baseline = published = None
     if delta_baseline is not None:
         # Halve the reference so a repeated BEAM run still has nonzero, signed deltas.
@@ -210,10 +229,63 @@ def run_live_smoke(
     # Use real containers with networking disabled to verify the fixture is self-contained.
     with patch.object(GenericRunner, "run_container", staticmethod(run_docker)):
         run_pilates(settings=settings)
-    check_live_outputs(workspace, postsim_mounts, population_source)
+    check_live_outputs(workspace, postsim_mounts, population_source, expected_h5)
+    if sphere_image is not None:
+        check_sphere_outputs(workspace, has_reference=baseline is not None)
     if baseline is not None:
         check_delta_outputs(workspace, postsim_mounts, baseline)
         check_published_archive(workspace, published / workspace.name)
+
+
+def write_made_up_rates(path: Path) -> None:
+    """County all-cause mortality of 1% at every age, for SPHERE's run_02."""
+    ages = ["<1 year", "1 to 4"]
+    ages += [f"{age} to {age + 4}" for age in range(5, 85, 5)] + ["85 plus"]
+    pd.DataFrame(
+        {
+            "geoid": SPHERE_TRACT[:5],
+            "geolevl": "county",
+            "age_grp": ages,
+            "sex_grp": "Both",
+            "race_grp": "Total",
+            "otcm_nm": "All-cause mortality",
+            "year": 2019,
+            "source": "IHME",
+            "mx": 0.01,
+            "mx_lower": 0.008,
+            "mx_upper": 0.012,
+            "q_flag": 0,
+        }
+    ).to_csv(path, index=False)
+
+
+def check_sphere_outputs(workspace: Path, *, has_reference: bool) -> None:
+    output = workspace / f"sphere/output/{YEAR}/{RUN_NAME}"
+    exposure = (
+        workspace / f"impacts/output/impacts-postsim--sfbay--{RUN_LABEL}/exposure"
+    )
+    people = pd.read_parquet(exposure / "beam_population_distribution.parquet")
+    manifest = read_yaml(output / "sphere_manifest.yaml")
+    if manifest["population"]["people_used"] != len(people):
+        raise RuntimeError("SPHERE did not use every IMPACTS resident.")
+    pm25 = pd.read_parquet(
+        exposure / "beam_concentration_distribution.parquet"
+    ).set_index("aermod_cell_id")["TotalPM25"]
+    adults = people.loc[people.age >= 18, "aermod_cell_id"]
+    # SPHERE uses a relative risk of 1.03 per 5 ug/m3 for PM2.5 and all-cause mortality.
+    expected = (0.01 * (1 - 1.03 ** (-pm25.loc[adults] / 5))).sum()
+    totals = pd.read_csv(output / "totals_all.csv")
+    totals = totals[totals.run_id.eq("run_02") & totals.pollutant.eq("PM25")]
+    deaths = totals.set_index("comparison")["y_central_pt"]
+    if not np.isclose(deaths["counterfactual_vs_current"], expected, rtol=1e-6, atol=0):
+        raise RuntimeError("SPHERE deaths differ from the hand calculation.")
+    if ("reference_vs_current" in deaths) != has_reference:
+        raise RuntimeError("SPHERE must compare with the IMPACTS delta baseline.")
+    if has_reference and not deaths["reference_vs_current"] > 0:
+        raise RuntimeError("Deaths must rise against the halved baseline.")
+    if list(workspace.rglob("sphere-rates.csv")):
+        raise RuntimeError("The restricted health rates were copied into the run.")
+    print(f"Verified SPHERE results for {len(people)} residents.")
 
 
 def workspace_path(workspace: Path, container_path: str) -> Path:
@@ -280,6 +352,7 @@ def check_live_outputs(
     workspace: Path,
     postsim_mounts: dict[str, tuple[Path, str]],
     population_source: Path,
+    expected_h5: Path,
 ) -> None:
     def resolve_source_path(path: str) -> Path:
         mounted = postsim_mounts.get(path)
@@ -469,7 +542,7 @@ def check_live_outputs(
         FIXTURE / "inmap/isrm_sample.zarr",
         manifest["population_inputs"],
         resolve_source_path=resolve_source_path,
-        fixture_h5=FIXTURE / "population/model_data_2018.h5",
+        fixture_h5=expected_h5,
     )
     print(
         f"Verified {len(skims):,} live emissions records over {len(network):,} San Francisco road links."
@@ -589,6 +662,9 @@ def main() -> None:
         help="beam_concentration_distribution.parquet from an earlier live test. "
         "Also checks the delta comparison and automatic archive publication.",
     )
+    parser.add_argument(
+        "--sphere-image", help="Also run SPHERE from this image, with made-up rates."
+    )
     args = parser.parse_args()
     try:
         with smoke_run_directory("impacts-live-sf") as directory:
@@ -596,6 +672,7 @@ def main() -> None:
                 directory,
                 impacts_image=args.impacts_image,
                 delta_baseline=args.delta_baseline,
+                sphere_image=args.sphere_image,
             )
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"IMPACTS live Docker smoke test failed: {exc}") from exc

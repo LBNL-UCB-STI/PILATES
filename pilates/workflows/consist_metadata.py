@@ -506,6 +506,22 @@ def build_impacts_facet(settings: PilatesConfig) -> Dict[str, Any]:
     return build_impacts_identity_config(settings)
 
 
+def build_sphere_identity_config(settings: PilatesConfig) -> Dict[str, Any]:
+    if settings.sphere is None:
+        return {}
+    from pilates.generic.runner import GenericRunner
+
+    _, image = GenericRunner.get_model_and_image(settings, "sphere")
+    return {
+        # The rates file is hashed by content as an identity input.
+        **settings.sphere.model_dump(exclude={"baseline_outcomes_file"}),
+        "container_image": image,
+        "container_manager": settings.infrastructure.container_manager,
+        "output_run_name": settings.run.output_run_name,
+        "region": settings.run.region,
+    }
+
+
 _CONFIG_BUILDERS: Dict[str, _StepConfigBuilder] = {
     "activitysim": _StepConfigBuilder(
         identity_config_fn=build_activitysim_identity_config,
@@ -563,6 +579,11 @@ _CONFIG_BUILDERS: Dict[str, _StepConfigBuilder] = {
             "impacts_presim": "impacts_presim_v1",
             "impacts_postsim": "impacts_postsim_v1",
         },
+    ),
+    "sphere": _StepConfigBuilder(
+        identity_config_fn=build_sphere_identity_config,
+        facet_fn=build_sphere_identity_config,
+        default_schema_version="sphere_v1",
     ),
 }
 
@@ -1145,6 +1166,13 @@ def consist_step_meta(
                         )
                         identity_inputs.append(("impacts_isrm_zarr", dataset))
             resolved["identity_inputs"] = identity_inputs
+        if model == "sphere_run" and get_setting(settings, "sphere") is not None:
+            resolved["identity_inputs"] = [
+                (
+                    "sphere_baseline_outcomes",
+                    Path(settings.sphere.baseline_outcomes_file),
+                )
+            ]
         contract_report = _contract_report(
             adapter=adapter,
             payload=resolved.get("config"),

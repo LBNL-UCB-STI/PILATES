@@ -7,6 +7,7 @@ from typing import ClassVar, Dict, Tuple
 from pilates.workflows.artifact_keys import (
     IMPACTS_EXPOSURE_TABLE,
     IMPACTS_PIPELINE_MANIFEST,
+    IMPACTS_POPULATION_TABLE,
     IMPACTS_POSTPROCESS_MANIFEST,
     IMPACTS_POSTSIM_SETTINGS,
     IMPACTS_PRESIM_SETTINGS,
@@ -43,18 +44,21 @@ class ImpactsPostsimOutputs(StepOutputsBase):
         IMPACTS_PIPELINE_MANIFEST,
         IMPACTS_POSTPROCESS_MANIFEST,
         IMPACTS_EXPOSURE_TABLE,
+        IMPACTS_POPULATION_TABLE,
     )
     record_keys: ClassVar[Dict[str, str]] = {
         "settings_path": IMPACTS_POSTSIM_SETTINGS,
         "pipeline_manifest": IMPACTS_PIPELINE_MANIFEST,
         "postprocess_manifest": IMPACTS_POSTPROCESS_MANIFEST,
         "exposure_table": IMPACTS_EXPOSURE_TABLE,
+        "population_table": IMPACTS_POPULATION_TABLE,
     }
     record_descriptions: ClassVar[Dict[str, str]] = {
         "settings_path": "Derived IMPACTS postsim settings file",
         "pipeline_manifest": "Impacts pipeline manifest",
         "postprocess_manifest": "Impacts postprocess manifest",
         "exposure_table": "Impacts finalized exposure table",
+        "population_table": "Impacts residents with their grid cell",
     }
     required_path_fields: ClassVar[Tuple[str, ...]] = (
         "output_dir",
@@ -69,3 +73,4 @@ class ImpactsPostsimOutputs(StepOutputsBase):
     pipeline_manifest: Path
     postprocess_manifest: Path
     exposure_table: Path
+    population_table: Path

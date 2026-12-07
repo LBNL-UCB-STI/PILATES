@@ -24,6 +24,7 @@ from .postprocessing import (
     postprocessing as postprocessing_definition,
 )
 from .impacts import impacts_postsim, impacts_presim
+from .sphere import sphere_run
 from .atlas import (
     atlas_postprocess as atlas_postprocess,
     atlas_preprocess as atlas_preprocess,
@@ -62,6 +63,7 @@ STEP_DEFINITIONS: dict[str, StepDefinition[Any]] = {
         beam_full_skim,
         impacts_presim,
         impacts_postsim,
+        sphere_run,
         postprocessing_definition,
     )
 }

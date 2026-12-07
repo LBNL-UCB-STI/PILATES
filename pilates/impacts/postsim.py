@@ -214,6 +214,9 @@ class ImpactsPostsimRunner(
             exposure_table=output_dir
             / "exposure"
             / "beam_concentration_distribution.parquet",
+            population_table=output_dir
+            / "exposure"
+            / "beam_population_distribution.parquet",
         )
 
     @staticmethod

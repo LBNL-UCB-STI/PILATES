@@ -83,6 +83,7 @@ def test_all_models_registered():
         "urbansim",
         "atlas",
         "impacts",
+        "sphere",
         "postprocessing",
     }
     assert set(_CONFIG_BUILDERS.keys()) == expected
