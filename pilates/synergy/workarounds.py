@@ -261,7 +261,7 @@ def verify_manifest_digests(
     raise ValueError(
         f"Ledger divergence detected for '{label}'!\n"
         + "\n".join(mismatches)
-        + "\nSimulation output changed without rotating or creating a new delta."
+        + "\nSimulation output changed without a fresh output directory or new delta name."
     )
 
 

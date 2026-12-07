@@ -68,7 +68,7 @@ git clone git@github.com:jamiecook/polaris-tenure.git
 ### 3. Install Synergy Dependencies into PILATES
 
 > [!IMPORTANT]
-> `popdelta` and `polaris-tenure` are unreleased multi-lab packages currently pending LBNL IPO open-source clearance and are **not published on PyPI**. Running `pip install popdelta` will fail with `No matching distribution found`. You must clone the sibling repositories and install them in editable mode.
+> `popdelta`, 'synergy-schema', and `polaris-tenure` are unreleased packages and are **not published on PyPI**. Running `pip install popdelta` will fail with `No matching distribution found`. You must clone the sibling repositories and install them in editable mode.
 > (`synergy-schema` is optional; if not installed, `pilates.synergy` automatically uses a built-in pandas fallback projection.)
 >
 > Furthermore, `polaris-tenure` declares `popdelta @ git+https://github.com/jamiecook/popdelta.git` in its `pyproject.toml`, which causes a direct-URL conflict in standard `pip` if installed simultaneously with `-e ../popdelta`. Installing `polaris-tenure` with `--no-deps` resolves this cleanly since all its other dependencies (`numpy`, `pandas`, `pandera`, `matplotlib`) are already satisfied.
@@ -207,10 +207,10 @@ python -m pilates.synergy.verify --workspace /path/to/my_workspace
 
 PILATES Synergy includes automated divergence protection via `verify_manifest_digests()`.
 
-If simulation outputs or dependencies change without creating a new delta name or rotating the run, the pipeline raises:
+If simulation outputs change when re-running into an existing output directory without specifying a fresh output directory (or clearing previous run outputs), the pipeline raises:
 ```text
 ValueError: Ledger divergence detected for '<step_name>'!
   persons: stored ctd1:sha256:... != current ctd1:sha256:...
-Simulation output changed without rotating or creating a new delta.
+Simulation output changed without a fresh output directory or new delta name.
 ```
 This protects your experiments from silently overwriting or misattributing historical provenance.
