@@ -27,7 +27,10 @@ from consist.digest import digest_table
 
 from pilates.synergy.config import SynergyConfig
 from pilates.synergy.steps import read_parquet_table
-from pilates.synergy.workarounds import delta_name_for
+from pilates.synergy.workarounds import (
+    delta_name_for,
+    project_demos_to_polaris_tenure_fallback,
+)
 
 try:
     from popdelta import PopulationStore
@@ -38,8 +41,11 @@ try:
     from synergy_schema.pipeline.polaris_tenure_projection import (
         project_demos_to_polaris_tenure,
     )
+
+    _USING_SYNERGY_SCHEMA = True
 except ImportError:
-    project_demos_to_polaris_tenure = None  # type: ignore[assignment]
+    project_demos_to_polaris_tenure = project_demos_to_polaris_tenure_fallback  # type: ignore[assignment]
+    _USING_SYNERGY_SCHEMA = False
 
 warnings.filterwarnings(
     "ignore",
@@ -298,8 +304,13 @@ def duckdb_sql_and_translation_benchmark(store: Any) -> None:
         t0 = time.perf_counter()
         proj = project_demos_to_polaris_tenure(hh_pq, p_pq, validate=True)
         translate_ms = (time.perf_counter() - t0) * 1000.0
+        label = (
+            "synergy-schema Ibis+LinkML projection"
+            if _USING_SYNERGY_SCHEMA
+            else "Fallback DEMOS->polaris-tenure projection"
+        )
         print(
-            f"  synergy-schema Ibis+LinkML projection ({len(proj.households):,} HH, {len(proj.persons):,} P): "
+            f"  {label} ({len(proj.households):,} HH, {len(proj.persons):,} P): "
             f"{translate_ms:.1f} ms"
         )
 

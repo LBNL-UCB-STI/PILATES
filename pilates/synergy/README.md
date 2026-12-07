@@ -58,17 +58,18 @@ git clone git@github.com:NatLabRockies/DEMOS.git -b feat/parquet-io
 # 2. popdelta with state-tree replay
 git clone git@github.com:National-Mobility-Data-Platform/popdelta.git -b state-tree-play-commits
 
-# 3. synergy-schema (LinkML schemas and Ibis/DuckDB translation pipelines)
-git clone git@github.com:National-Mobility-Data-Platform/synergy-schema.git
-
-# 4. polaris-tenure (POLARIS residential and employment duration models)
+# 3. polaris-tenure (POLARIS residential and employment duration models)
 git clone git@github.com:National-Mobility-Data-Platform/polaris-tenure.git
+
+# 4. (Optional) synergy-schema — if not installed, PILATES Synergy uses a built-in fallback projection
+# git clone git@github.com:National-Mobility-Data-Platform/synergy-schema.git
 ```
 
 ### 3. Install Synergy Dependencies into PILATES
 
 > [!IMPORTANT]
-> `popdelta`, `synergy-schema`, and `polaris-tenure` are unreleased multi-lab packages currently pending LBNL IPO open-source clearance and are **not published on PyPI**. Running `pip install synergy-schema` will fail with `No matching distribution found`. You must clone the sibling repositories and install them in editable mode.
+> `popdelta` and `polaris-tenure` are unreleased multi-lab packages currently pending LBNL IPO open-source clearance and are **not published on PyPI**. Running `pip install popdelta` will fail with `No matching distribution found`. You must clone the sibling repositories and install them in editable mode.
+> (`synergy-schema` is optional; if not installed, `pilates.synergy` automatically uses a built-in pandas fallback projection.)
 >
 > Furthermore, `polaris-tenure` declares `popdelta @ git+https://github.com/jamiecook/popdelta.git` in its `pyproject.toml`, which causes a direct-URL conflict in standard `pip` if installed simultaneously with `-e ../popdelta`. Installing `polaris-tenure` with `--no-deps` resolves this cleanly since all its other dependencies (`numpy`, `pandas`, `pandera`, `matplotlib`) are already satisfied.
 
@@ -78,15 +79,14 @@ From your PILATES root directory and with your PILATES environment active:
 # Step 1: Install schema validation and compatible PyArrow
 pip install pandera "pyarrow>=25.0.1,<26.0.0"
 
-# Step 2: Install popdelta and synergy-schema in editable mode
+# Step 2: Install popdelta in editable mode
 pip install -e ../popdelta
-pip install -e ../synergy-schema
 
 # Step 3: Install polaris-tenure with --no-deps to prevent popdelta git URL conflict
 pip install --no-deps -e ../polaris-tenure
 
 # Verify installation
-python -c "import popdelta, synergy_schema, polaris_tenure; print('All Synergy packages installed successfully!')"
+python -c "import popdelta, polaris_tenure; print('All Synergy packages installed successfully!')"
 ```
 
 Alternatively, you can install via `requirements-synergy.txt` followed by the `--no-deps` polaris-tenure install:

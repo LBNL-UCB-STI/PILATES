@@ -15,6 +15,7 @@ from pilates.synergy.workarounds import (
     EMPTY_VEHICLES,
     check_synergy_dependencies,
     delta_name_for,
+    project_demos_to_polaris_tenure_fallback,
     verify_manifest_digests,
 )
 
@@ -47,7 +48,7 @@ try:
 except ImportError:
     DEFAULT_TENURE_CONTRACT_PATH = Path("/nonexistent/contract.yaml")
     DEFAULT_TENURE_SCHEMA_PATH = Path("/nonexistent/schema.yaml")
-    project_demos_to_polaris_tenure = None  # type: ignore[assignment]
+    project_demos_to_polaris_tenure = project_demos_to_polaris_tenure_fallback  # type: ignore[assignment]
 
 
 def read_demos_h5_table(h5_path: Path, key: str, id_col: str) -> pd.DataFrame:

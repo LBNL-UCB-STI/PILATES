@@ -165,7 +165,7 @@ def test_run_synergy_workflow_checks_dependencies(
 
     def mock_check() -> None:
         raise ImportError(
-            "Missing required PILATES Synergy dependencies: popdelta, synergy_schema, polaris_tenure."
+            "Missing required PILATES Synergy dependencies: popdelta, polaris_tenure."
         )
 
     monkeypatch.setattr(
