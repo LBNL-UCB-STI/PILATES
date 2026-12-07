@@ -2,6 +2,7 @@ base: ../sfbay/run--sfbay-pilates--20250730--2018-Baseline.yaml
 run:
   start_year: 2018
   output_run_name: BREATHE--2018-Baseline
+  # publish_archive_to: /clusterfs/beem-core-data-nfs/pilates-outputs
   models:
     impacts: impacts
 infrastructure:
@@ -17,6 +18,8 @@ beam:
   scenario_folder: urbansim/atlas-2019
   extra_jvm_args: ${BEAM_EXTRA_JVM_ARGS}
 impacts:
+  # delta_baseline:
+  #   source_uri: /clusterfs/beem-core-data-nfs/pilates-outputs/<baseline-run>
   local_input_folder: impacts/impacts_input
   local_output_folder: impacts/impacts_output
   local_inmap_data_folder: ${IMPACTS_INMAP_DATA_DIR}

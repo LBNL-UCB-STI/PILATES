@@ -488,7 +488,7 @@ def build_impacts_identity_config(settings: PilatesConfig) -> Dict[str, Any]:
 
     _, image = GenericRunner.get_model_and_image(settings, "impacts")
     return {
-        **settings.impacts.model_dump(),
+        **settings.impacts.model_dump(exclude={"delta_baseline"}),
         "container_image": image,
         "container_manager": settings.infrastructure.container_manager,
         "output_run_name": settings.run.output_run_name,
@@ -1122,6 +1122,12 @@ def consist_step_meta(
             input_root = Path(workspace.get_beam_mutable_data_dir())
             identity_inputs = [("impacts_beam_inputs", input_root)]
             if model == "impacts_postsim":
+                baseline_sha256 = get_setting(settings, "impacts.delta_baseline.sha256")
+                if baseline_sha256:
+                    resolved["config"] = {
+                        **dict(resolved.get("config") or {}),
+                        "delta_baseline_sha256": baseline_sha256.lower(),
+                    }
                 zarr = get_setting(
                     settings.impacts.overrides, "dispersions.inmap.isrm_zarr"
                 )

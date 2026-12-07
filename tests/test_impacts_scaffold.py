@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 import yaml
-from consist import Artifact
+from consist import Artifact, BindingResult, Tracker, define_step
 from consist.core.step_contracts import resolve_step_contract
 
+from pilates.config.impacts import ImpactsDeltaBaselineConfig
 from pilates.config.models import (
     DeclaredDigestExpectation,
     ImpactsConfig,
@@ -16,9 +17,14 @@ from pilates.config.models import (
     validate_config,
 )
 from pilates.impacts import ImpactsPostsimRunner, ImpactsPresimRunner
+from pilates.impacts.delta_baseline import (
+    BASELINE_CONTAINER_DIR,
+    BASELINE_CONTAINER_FILE,
+)
 from pilates.impacts.settings_bridge import (
-    BEAM_INPUT_CONTAINER_DIR,
+    BEAM_OUTPUT_CONTAINER_DIR,
     INPUT_CACHE_CONTAINER_DIR,
+    POSTSIM_INPUT_CONTAINER_DIR,
     WORKSPACE_CONTAINER_DIR,
     _deep_merge,
     _to_container_path,
@@ -30,6 +36,8 @@ from pilates.workflows.artifact_keys import (
     BEAM_NETWORK_FINAL,
     BEAM_R5_OSM_FILE,
     IMPACTS_ACTIVITIES_DIR,
+    IMPACTS_DELTA_BASELINE,
+    IMPACTS_DELTA_CONCENTRATIONS,
     IMPACTS_FLEET_DIR,
     IMPACTS_FLEET_MANIFEST,
     USIM_FORECAST_OUTPUT,
@@ -40,7 +48,11 @@ from pilates.workflows.consist_metadata import build_step_consist_kwargs
 from pilates.workflows import orchestrator
 from pilates.workflows.sim_state import LandUseState, SimState
 from pilates.workflows.steps import beam_run, impacts_postsim, impacts_presim
-from pilates.workflows.steps.impacts import validate_impacts_exposure_population
+from pilates.workflows.steps.impacts import (
+    _postsim_source_path,
+    validate_impacts_exposure_population,
+)
+from pilates.workflows.steps.shared import _native_execution_options
 from pilates.workspace import Workspace
 from scripts.run_impacts_container_smoke import FIXTURE
 
@@ -193,7 +205,7 @@ def test_build_pilates_bridge_settings_presim(tmp_path: Path) -> None:
         "FIPS": {"state": "53", "county": "033"},
         "local_crs": "EPSG:32148",
     }
-    assert bridge["beam"]["local_input_folder"] == BEAM_INPUT_CONTAINER_DIR
+    assert bridge["beam"]["local_input_folder"] == "/app/beam_data"
     assert bridge["beam"]["local_output_folder"] == "/app/workspace/beam/output"
     assert bridge["beam"]["router_directory"] == "beam/router"
 
@@ -276,6 +288,11 @@ def test_impacts_presim_runner_run(tmp_path: Path, monkeypatch) -> None:
     assert len(calls) == 2
     assert "derive_settings_from_pilates" in calls[0]["command"]
     assert calls[1]["command"].startswith("presim --config")
+    for call in calls:
+        assert call["volumes"][workspace.get_beam_mutable_data_dir()] == {
+            "bind": "/app/beam_data",
+            "mode": "ro",
+        }
     cache_folder = resolve_shared_input_cache_folder(settings)
     assert calls[0]["volumes"][str(cache_folder)] == {
         "bind": INPUT_CACHE_CONTAINER_DIR,
@@ -309,10 +326,21 @@ def test_impacts_presim_runner_run(tmp_path: Path, monkeypatch) -> None:
     assert yaml.safe_load(outputs.bridge_settings_path.read_text()) == bridge
 
 
-def test_impacts_postsim_runner_run(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("baseline_kind", [None, "file", "folder"])
+def test_impacts_postsim_runner_run(tmp_path: Path, monkeypatch, baseline_kind) -> None:
     settings = _make_settings()
     workspace = _make_workspace(tmp_path, settings)
     state = _make_state(settings, forecast_year=2025)
+    baseline = None
+    if baseline_kind:
+        baseline = tmp_path / "previous-impacts"
+        if baseline_kind == "folder":
+            baseline.mkdir()
+        else:
+            baseline.touch()
+        settings.impacts.delta_baseline = ImpactsDeltaBaselineConfig(
+            source_uri=str(baseline), sha256="a" * 64
+        )
 
     calls = []
 
@@ -324,12 +352,17 @@ def test_impacts_postsim_runner_run(tmp_path: Path, monkeypatch) -> None:
         ImpactsPostsimRunner, "run_container", staticmethod(fake_run_container)
     )
 
-    runner = ImpactsPostsimRunner("impacts_postsim", state)
+    runner = ImpactsPostsimRunner("impacts_postsim", state, delta_baseline=baseline)
     outputs = runner.run(None, workspace)
 
     assert len(calls) == 2
     assert "derive_settings_from_pilates" in calls[0]["command"]
     assert calls[1]["command"].startswith("postsim --config")
+    for call in calls:
+        assert call["volumes"][workspace.get_beam_mutable_data_dir()] == {
+            "bind": "/app/beam_data",
+            "mode": "ro",
+        }
 
     impacts_output_dir = Path(workspace.get_impacts_output_dir())
     expected_output_dir = impacts_output_dir / "impacts-postsim--seattle--testrun_y2025"
@@ -350,7 +383,132 @@ def test_impacts_postsim_runner_run(tmp_path: Path, monkeypatch) -> None:
     assert calls[1]["environment"] == {"IMPACTS_POSTSIM_OUTPUT_DIR": expected_env_path}
 
     bridge = yaml.safe_load(outputs.bridge_settings_path.read_text(encoding="utf-8"))
+    assert bridge["beam"]["local_input_folder"] == "/app/beam_data"
     assert "population" not in bridge["impacts"]
+    if baseline_kind == "folder":
+        assert bridge["impacts"]["analysis"] == {
+            "delta_baseline_output_folder": BASELINE_CONTAINER_DIR,
+            "delta_baseline_sha256": "a" * 64,
+        }
+        assert calls[1]["volumes"][str(baseline)] == {
+            "bind": BASELINE_CONTAINER_DIR,
+            "mode": "ro",
+        }
+    elif baseline_kind == "file":
+        assert bridge["impacts"]["analysis"] == {
+            "delta_baseline_concentration_distribution_file": BASELINE_CONTAINER_FILE,
+        }
+        assert calls[1]["volumes"][str(baseline)] == {
+            "bind": BASELINE_CONTAINER_FILE,
+            "mode": "ro",
+        }
+
+
+def test_postsim_mounts_original_and_recovered_inputs_read_only(tmp_path, monkeypatch):
+    settings = _make_settings(pipeline_postsim={"exposure": True})
+    settings.run.models["travel"] = "beam"
+    state = _make_state(settings)
+    workspace = _make_workspace(tmp_path, settings)
+    source = tmp_path / "recovered"
+    source.mkdir()
+    network, skims, events, population, osm, manifest = (
+        source / name
+        for name in (
+            "network.gz",
+            "skims.parquet",
+            "events.parquet",
+            "pop.h5",
+            "osm.pbf",
+            "fleet.yaml",
+        )
+    )
+    for path in (network, skims, events, population, osm, manifest):
+        path.touch()
+    calls = []
+    monkeypatch.setattr(
+        ImpactsPostsimRunner,
+        "run_container",
+        lambda self, **kwargs: calls.append(kwargs) or True,
+    )
+    outputs = ImpactsPostsimRunner(
+        "impacts_postsim",
+        state,
+        beam_output_files={
+            "network.csv.gz": network,
+            "ITERS/it.0/0.skimsEmissions.parquet": skims,
+            "ITERS/it.0/0.events.parquet": events,
+        },
+        population_h5=population,
+        beam_osm_file=osm,
+        beam_osm_artifact_id="recorded-osm",
+        fleet_manifest=manifest,
+    ).run(None, workspace)
+
+    bridge = yaml.safe_load(outputs.bridge_settings_path.read_text())
+    assert bridge["beam"]["local_output_folder"] == BEAM_OUTPUT_CONTAINER_DIR
+    analysis = bridge["impacts"]
+    assert (
+        analysis["exposure"]["population_h5"]
+        == f"{POSTSIM_INPUT_CONTAINER_DIR}/urbansim.h5"
+    )
+    assert analysis["emissions"]["osm_network_artifact_id"] == "recorded-osm"
+    for path, target in (
+        (network, f"{BEAM_OUTPUT_CONTAINER_DIR}/network.csv.gz"),
+        (skims, f"{BEAM_OUTPUT_CONTAINER_DIR}/ITERS/it.0/0.skimsEmissions.parquet"),
+        (events, f"{BEAM_OUTPUT_CONTAINER_DIR}/ITERS/it.0/0.events.parquet"),
+        (population, analysis["exposure"]["population_h5"]),
+        (osm, analysis["emissions"]["osm_network_file"]),
+        (manifest, analysis["presim_fleet_manifest"]),
+    ):
+        assert calls[0]["volumes"][str(path)] == {"bind": target, "mode": "ro"}
+        assert calls[1]["volumes"][str(path)] == {"bind": target, "mode": "ro"}
+    assert not (Path(workspace.get_impacts_input_dir()) / "beam-output").exists()
+
+
+def test_postsim_resolves_archived_artifact_without_restoring_a_copy(tmp_path):
+    workspace = tmp_path / "workspace"
+    archive = tmp_path / "archive"
+    workspace.mkdir()
+    archive.mkdir()
+    source = workspace / "artifact.txt"
+    source.write_text("contents of a completed artifact")
+    recovered = archive / source.name
+    recovered.write_bytes(source.read_bytes())
+    tracker = Tracker(
+        run_dir=workspace,
+        db_path=tmp_path / "provenance.duckdb",
+        mounts={"workspace": str(workspace)},
+        allow_external_paths=True,
+    )
+    seen = []
+
+    @define_step(model="postsim_mount_check", input_binding="paths")
+    def consume(network: Artifact):
+        seen.append(_postsim_source_path(network))
+
+    try:
+        with tracker.start_run("beam-producer", model="beam_run"):
+            artifact = tracker.log_artifact(
+                source, key="network", hashing_strategy="full"
+            )
+        recovery = tracker.register_run_output_recovery_copies(
+            "beam-producer", str(archive), verify=True, source_root=workspace
+        )
+        assert recovery.registered
+        source.unlink()
+        with tracker.scenario("impacts-consumer", model="mount_test") as scenario:
+            scenario.run(
+                fn=consume,
+                binding=BindingResult(inputs={"network": artifact}),
+                cache_options=impacts_postsim.cache_options(
+                    state=AttrDict(is_restart_run=True)
+                ),
+                execution_options=_native_execution_options(),
+            )
+    finally:
+        tracker.close()
+    assert seen == [recovered]
+    assert not source.exists()
 
 
 def test_impacts_postsim_mounts_isrm_dataset_read_only(
@@ -481,6 +639,17 @@ def test_impacts_dry_run_tracks_fleet_and_final_beam_outputs(tmp_path, monkeypat
     assert USIM_POPULATION_SOURCE_H5 in postsim.inputs
     assert "impacts_postsim_dir" in postsim.outputs
 
+    delta_settings = settings.model_copy(deep=True)
+    delta_settings.impacts.delta_baseline = ImpactsDeltaBaselineConfig(
+        source_uri="https://data.example.org/baseline.parquet"
+    )
+    delta_plan = plan_pilates(delta_settings)
+    for step in delta_plan.steps[:-1]:
+        assert IMPACTS_DELTA_BASELINE not in step.inputs
+    delta_postsim = delta_plan.steps[-1]
+    assert delta_postsim.inputs[IMPACTS_DELTA_BASELINE] == "bootstrap"
+    assert IMPACTS_DELTA_CONCENTRATIONS in delta_postsim.outputs
+
     beam_only = settings.model_copy(deep=True)
     beam_only.run.models.impacts = None
     beam_plan = plan_pilates(beam_only)
@@ -511,6 +680,27 @@ def test_impacts_requires_beam_simulation(tmp_path, monkeypatch, invalid):
         config["beam"]["full_skim"] = {"run_schedule": "standalone"}
     with pytest.raises(ValueError, match="IMPACTS requires"):
         validate_config(config)
+
+
+def test_missing_delta_baseline_stops_before_model_execution(tmp_path, monkeypatch):
+    settings = _make_settings(
+        pipeline_postsim={"exposure": True},
+        delta_baseline={"source_uri": str(tmp_path / "missing.parquet")},
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "bootstrap_initial_state",
+        lambda **_: pytest.fail(
+            "A missing baseline must stop the run before bootstrap"
+        ),
+    )
+    with pytest.raises(FileNotFoundError, match="IMPACTS delta baseline source"):
+        orchestrator.run_pilates(
+            scenario=None,
+            settings=settings,
+            state=_make_state(settings),
+            workspace=_make_workspace(tmp_path, settings),
+        )
 
 
 @pytest.mark.parametrize(
@@ -569,12 +759,15 @@ def test_impacts_binds_the_validated_population_artifact(tmp_path, raw_forecast)
             population_source=tmp_path / "unrelated.h5",
         )
     )
-    preflight = dict(settings=settings, workspace=workspace, sim_state=sim_state)
+    preflight = dict(settings=settings, sim_state=sim_state)
     validate_impacts_exposure_population(**preflight, year=2018)
     inputs = impacts_postsim.resolve_inputs(
-        **preflight, state=_make_state(settings, forecast_year=2018)
+        **preflight,
+        workspace=workspace,
+        state=_make_state(settings, forecast_year=2018),
     )
     assert inputs.inputs[key] is artifact
+    assert key not in inputs.logical_destinations
     assert h5.read_bytes() == original
 
     if not raw_forecast:
@@ -610,18 +803,17 @@ def test_impacts_binds_selected_osm_by_beam_run_and_iteration(tmp_path):
             **resolve, sim_state=SimState(extras=artifacts)
         )
         osm = step_inputs.inputs[BEAM_R5_OSM_FILE]
-        path = step_inputs.logical_destinations[BEAM_R5_OSM_FILE]
-        assert str(path) == osm.uri
+        assert not (set(roles) & step_inputs.logical_destinations.keys())
+        path = Path(osm.uri)
         path.parent.mkdir(parents=True)
         path.write_text(f"osm for iteration {iteration}")
-        options = impacts_postsim.execution_options(step_inputs=step_inputs)
         bridge = build_pilates_bridge_settings(
             settings,
             state,
             workspace,
             stage="postsim",
             beam_osm_file=path,
-            **options.runtime_kwargs,
+            beam_osm_artifact_id=str(osm.id),
         )
         assert bridge["impacts"]["emissions"] == {
             "osm_network_file": (
@@ -652,15 +844,6 @@ def test_impacts_binds_selected_osm_by_beam_run_and_iteration(tmp_path):
             sim_state=SimState(extras={key: runs[1][key] for key in roles[:2]}),
         )
         inputs.require_complete(impacts_postsim.name)
-
-    settings.beam.local_output_folder = str(tmp_path / "external-beam-output")
-    inputs = impacts_postsim.resolve_inputs(
-        **resolve, sim_state=SimState(extras=runs[1])
-    )
-    assert inputs.logical_destinations[BEAM_R5_OSM_FILE] == (
-        Path(workspace.get_impacts_input_dir())
-        / "beam-output/2020/iteration-1/beam_r5_osm_file_2020_1.osm.pbf"
-    )
 
 
 def test_impacts_resume_requests_archived_fleet_and_beam_outputs(tmp_path):

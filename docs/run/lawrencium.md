@@ -83,6 +83,21 @@ If the template contains `${BEAM_MEMORY}`, `job_runner.sh` writes `settings_<job
 
 ## Promoting Completed Scratch Runs to Project NFS
 
+To promote each successful run automatically, add the shared destination to the
+scenario settings.
+
+```yaml
+run:
+  publish_archive_to: /clusterfs/beem-core-data-nfs/pilates-outputs
+```
+
+Submit with `--archive scratch` to write the active archive to shared scratch
+during the job and promote it after the simulation completes. The job account
+needs write access to the destination. Leaving `publish_archive_to` unset or
+setting it to `null` skips automatic promotion. If publication fails, the job
+reports the failure and keeps the completed source archive on scratch for
+manual promotion.
+
 Because `/global/scratch/users/$USER` is subject to cluster purge policies, promote completed runs to `/clusterfs/...` and merge their provenance shards into your project main database after the Slurm job finishes:
 
 ```bash

@@ -1034,7 +1034,10 @@ def _extract_atlas_outyear(command: tuple[str, ...]) -> int:
     raise AssertionError(f"Expected --outyear in ATLAS command: {command}")
 
 
-def test_stage_orchestrators_and_launcher_happy_path_workflow(tmp_path: Path) -> None:
+@pytest.mark.parametrize("publish_archive", [False, True])
+def test_stage_orchestrators_and_launcher_happy_path_workflow(
+    tmp_path: Path, publish_archive: bool
+) -> None:
     """
     Scenario 1 (Main Happy-Path Orchestration via Launcher & Stage Runners):
     Drives the 4-model micro-world through `pilates.runtime.launcher.main`, exercising
@@ -1057,6 +1060,9 @@ def test_stage_orchestrators_and_launcher_happy_path_workflow(tmp_path: Path) ->
         database_enabled=True,
         enable_archive_copy=True,
     )
+    shared_archive_root = tmp_path / "shared-archives"
+    if publish_archive:
+        env.settings.run.publish_archive_to = str(shared_archive_root)
 
     with ContractValidatingContainerBackend() as backend:
         launcher.main(settings=env.settings)
@@ -1086,6 +1092,28 @@ def test_stage_orchestrators_and_launcher_happy_path_workflow(tmp_path: Path) ->
     assert snapshot_db.is_file()
 
     import duckdb
+
+    if publish_archive:
+        promoted_run = shared_archive_root / archive_run_dir.name
+        skims = (
+            Path("consist-recovery")
+            / "beam_postprocess__supply_demand__y2017__i0__postprocess"
+            / "sfbay"
+            / "skims.omx"
+        )
+        assert (promoted_run / skims).read_bytes() == (
+            archive_run_dir / skims
+        ).read_bytes()
+        assert (promoted_run / ".consist/recovery_promotion.json").is_file()
+        with duckdb.connect(
+            str(promoted_run / ".consist/provenance.duckdb"), read_only=True
+        ) as conn:
+            status = conn.execute(
+                "SELECT status FROM run WHERE id = ?", [archive_run_dir.name]
+            ).fetchone()
+        assert status == ("completed",)
+    else:
+        assert not shared_archive_root.exists()
 
     with duckdb.connect(str(snapshot_db), read_only=True) as conn:
         init_snapshot_rows = conn.execute(

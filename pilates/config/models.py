@@ -138,6 +138,10 @@ class RunConfig(BaseModel):
             "of a completed archive run"
         ),
     )
+    publish_archive_to: Optional[str] = Field(
+        None,
+        description="Filesystem root for automatic promotion after a successful run",
+    )
     enable_archive_copy: bool = Field(
         False, description="Copy logged outputs to archive root as they are produced"
     )
@@ -259,6 +263,16 @@ class RunConfig(BaseModel):
     def expand_recovery_archive_roots(cls, v):
         """Expand environment variables in recovery archive roots."""
         return [os.path.expandvars(str(root)) for root in (v or [])]
+
+    @field_validator("publish_archive_to")
+    @classmethod
+    def validate_publish_archive_root(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        root = os.path.expanduser(os.path.expandvars(value.strip()))
+        if not Path(root).is_absolute() or "$" in root:
+            raise ValueError("publish_archive_to requires an absolute filesystem path")
+        return root
 
     @field_validator("consist_db_filename")
     @classmethod

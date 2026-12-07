@@ -25,7 +25,7 @@ from pilates.config import ImpactsConfig, InfrastructureConfig
 from pilates.generic.runner import GenericRunner
 from pilates.impacts import ImpactsPostsimRunner, ImpactsPresimRunner
 from pilates.impacts.settings_bridge import (
-    BEAM_INPUT_CONTAINER_DIR,
+    BEAM_DATA_CONTAINER_DIR,
     WORKSPACE_CONTAINER_DIR,
 )
 from pilates.workspace import Workspace
@@ -142,8 +142,10 @@ def stage_presim_rates(workspace, presim) -> None:
     rates = Path(workspace.full_path) / Path(
         activity["outputs"]["emissions_store_root"]
     ).relative_to(WORKSPACE_CONTAINER_DIR)
-    beam_input = Path(workspace.get_beam_mutable_data_dir())
-    vehicle_dir = beam_input / "vehicle-tech"
+    beam_region = (
+        Path(workspace.get_beam_mutable_data_dir()) / workspace.settings.run.region
+    )
+    vehicle_dir = beam_region / "vehicle-tech"
     shutil.copytree(rates, vehicle_dir / "emissions/activities/2018-Baseline/rates")
 
     skims = pd.read_parquet(
@@ -213,10 +215,13 @@ def check_downstream_outputs(workspace, presim, postsim) -> None:
         != postsim.exposure_table
     ):
         raise RuntimeError("PILATES and IMPACTS disagree on the exposure output path.")
-    if (
-        inputs["rates_folder"]["source_path"]
-        != f"{BEAM_INPUT_CONTAINER_DIR}/vehicle-tech/emissions/activities/2018-Baseline/rates"
-    ):
+    region = after["run"]["region"]
+    expected_rates = (
+        Path(BEAM_DATA_CONTAINER_DIR)
+        / region
+        / "vehicle-tech/emissions/activities/2018-Baseline/rates"
+    )
+    if Path(inputs["rates_folder"]["source_path"]) != expected_rates:
         raise RuntimeError("Postsim did not resolve the rate store staged from presim.")
     beam_output = Path(workspace.get_beam_output_dir())
     skims_file = beam_output / "ITERS/it.0/0.skimsEmissions.parquet"
@@ -235,7 +240,8 @@ def check_downstream_outputs(workspace, presim, postsim) -> None:
             "The archived skims reference links absent from the BEAM network."
         )
 
-    beam_input = Path(workspace.get_beam_mutable_data_dir())
+    beam_data = Path(workspace.get_beam_mutable_data_dir())
+    beam_region = beam_data / region
     known_vehicle_types = set()
     comparison = pd.read_parquet(
         postsim.output_dir / "postprocess/fleet/step1_fleet_comparison.parquet"
@@ -249,11 +255,9 @@ def check_downstream_outputs(workspace, presim, postsim) -> None:
                 f"Postsim used a different {group} inventory than presim published."
             )
         type_path = Path(inputs[f"{group}_vehicle_types_input"]["source_path"])
-        types = pd.read_csv(
-            beam_input / type_path.relative_to(BEAM_INPUT_CONTAINER_DIR)
-        )
+        types = pd.read_csv(beam_data / type_path.relative_to(BEAM_DATA_CONTAINER_DIR))
         assignments = pd.read_parquet(
-            next(beam_input.rglob(f"{assignment_name}--sample--EM.parquet")),
+            next(beam_region.rglob(f"{assignment_name}--sample--EM.parquet")),
             columns=["vehicleTypeId"],
         )
         if types.vehicleTypeId.duplicated().any() or not set(
@@ -282,10 +286,10 @@ def check_downstream_outputs(workspace, presim, postsim) -> None:
         )
     check_dispersion_outputs(
         read_output,
-        beam_input,
+        beam_region,
         FIXTURE / "inmap/isrm_sample.zarr",
         manifest["population_inputs"],
-        workspace_root=Path(workspace.full_path),
+        resolve_source_path=workspace_path,
         fixture_h5=FIXTURE / "population/model_data_2018.h5",
     )
 
@@ -318,7 +322,7 @@ def check_dispersion_outputs(
     inmap_store: Path,
     population_inputs: dict,
     *,
-    workspace_root: Path,
+    resolve_source_path,
     fixture_h5: Path,
 ) -> None:
     inmap = read_output("beam_inmap_concentrations").set_index(
@@ -404,15 +408,9 @@ def check_dispersion_outputs(
         "aermod_cell_id", verify_integrity=True
     )
     source_h5 = population_inputs["h5"]
-    source_h5_path = workspace_root / Path(source_h5["source_path"]).relative_to(
-        WORKSPACE_CONTAINER_DIR
-    )
+    source_h5_path = resolve_source_path(source_h5["source_path"])
     population_year = int(population_inputs["year"])
-    if (
-        source_h5_path.name != "urbansim.h5"
-        or population_year != 2018
-        or not cmp(source_h5_path, fixture_h5, shallow=False)
-    ):
+    if population_year != 2018 or not cmp(source_h5_path, fixture_h5, shallow=False):
         raise RuntimeError("IMPACTS did not receive the unchanged 2018 UrbanSim HDF5.")
     with pd.HDFStore(source_h5_path, mode="r") as store:
         expected_people = store[f"/{population_year}/persons"].reset_index()
@@ -491,8 +489,8 @@ def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
         if container_command[0] == "postsim":
             # shortcut: v0.2.0 puts DuckDB scratch beside the input, remove when it uses writable scratch.
             for directory in duckdb_dirs:
-                target = directory.relative_to(beam_input).as_posix()
-                args += ["--tmpfs", f"{BEAM_INPUT_CONTAINER_DIR}/{target}:mode=1777"]
+                target = directory.relative_to(beam_data).as_posix()
+                args += ["--tmpfs", f"{BEAM_DATA_CONTAINER_DIR}/{target}:mode=1777"]
             container_config = Path(container_command[-1])
             derived = Path(workspace.full_path) / container_config.relative_to(
                 WORKSPACE_CONTAINER_DIR
@@ -599,16 +597,18 @@ def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
         ),
     )
     workspace = Workspace(settings, str(root), "run")
-    shutil.copytree(FIXTURE / "beam", Path(workspace.full_path) / "beam")
+    beam_data = Path(workspace.get_beam_mutable_data_dir())
+    beam_region = beam_data / settings.run.region
+    shutil.copytree(FIXTURE / "beam/input", beam_region)
+    shutil.copytree(FIXTURE / "beam/output", workspace.get_beam_output_dir())
     population_h5 = (
         Path(workspace.full_path) / "impacts/beam-output/2018/population/urbansim.h5"
     )
     population_h5.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(FIXTURE / "population/model_data_2018.h5", population_h5)
-    beam_input = Path(workspace.get_beam_mutable_data_dir())
     duckdb_dirs = [
         assignment.parent / "duckdb"
-        for assignment in beam_input.rglob("*--sample--EM.parquet")
+        for assignment in beam_region.rglob("*--sample--EM.parquet")
     ]
     for directory in duckdb_dirs:
         directory.mkdir()

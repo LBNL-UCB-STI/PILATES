@@ -3,9 +3,10 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from pilates.config import PilatesConfig, load_config, resolve_config_dict
-from pilates.config.models import main as config_cli_main
+from pilates.config.models import RunConfig, main as config_cli_main
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS_DIR = REPO_ROOT / "scenarios"
@@ -14,6 +15,23 @@ SCENARIOS_DIR = REPO_ROOT / "scenarios"
 @pytest.fixture(autouse=True)
 def _set_inmap_path_for_config_tests(monkeypatch):
     monkeypatch.setenv("IMPACTS_INMAP_DATA_DIR", "/tmp/impacts-inmap-test")
+
+
+def test_archive_publication_accepts_filesystem_paths_only(monkeypatch):
+    run = _minimal_base_dict()["run"]
+    assert RunConfig(**run).publish_archive_to is None
+    assert RunConfig(**run, publish_archive_to=None).publish_archive_to is None
+
+    archive_root = "/clusterfs/beem-core-data-nfs/pilates-outputs"
+    monkeypatch.setenv("BREATHE_ARCHIVE_ROOT", archive_root)
+    assert (
+        RunConfig(
+            **run, publish_archive_to="${BREATHE_ARCHIVE_ROOT}"
+        ).publish_archive_to
+        == archive_root
+    )
+    with pytest.raises(ValidationError, match="absolute filesystem path"):
+        RunConfig(**run, publish_archive_to="gs://project/pilates-outputs")
 
 
 def _minimal_base_dict() -> dict[str, Any]:

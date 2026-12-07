@@ -68,6 +68,7 @@ python -m pilates.config.models path/to/scenario.yaml --validate
 | `output_run_name` | `str \| null` (`null`) | Custom prefix included in the generated `pilates-run--<region>--<name>--<timestamp>` directory. |
 | `local_workspace_root` | `str \| null` (`null`) | Parent directory for the mutable run workspace. When `null`, the workspace lives inside the archive run directory. Supports environment variable expansion. |
 | `recovery_archive_roots` | `list[str]` (`[]`) | Cold storage destinations (such as project NFS) for post-run promotion via `promote_run_archive`. |
+| `publish_archive_to` | `str \| null` (`null`) | Absolute filesystem root for automatic archive promotion after a successful run. Supports environment variable expansion. |
 | `enable_archive_copy` | `bool` (`false`) | Copies logged step outputs from the mutable workspace into `<archive_run_dir>/consist-recovery/<scope>` via Consist's native `RunCompletionArchivePolicy` when `local_workspace_root` differs from `output_directory`. |
 | `restart_strict` | `bool` (`false`) | Fails fast on restart if required restart artifacts remain missing after startup hydration/preflight checks. |
 

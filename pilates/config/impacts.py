@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Optional
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 
 class ImpactsPipelinePostsimConfig(BaseModel):
@@ -15,6 +15,23 @@ class ImpactsPipelinePostsimConfig(BaseModel):
     inmap: bool = True
     aermod: bool = True
     exposure: bool = True
+
+
+class ImpactsDeltaBaselineConfig(BaseModel):
+    """Select the concentration output to use as the delta baseline."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    source_uri: str = Field(min_length=1)
+    sha256: str | None = Field(None, pattern=r"^[0-9a-fA-F]{64}$")
+
+    @field_validator("source_uri")
+    @classmethod
+    def expand_source_uri(cls, value: str) -> str:
+        expanded = os.path.expandvars(value).strip()
+        if not expanded or "$" in expanded:
+            raise ValueError("delta_baseline.source_uri must resolve to a path or URL")
+        return expanded
 
 
 class ImpactsConfig(BaseModel):
@@ -42,6 +59,7 @@ class ImpactsConfig(BaseModel):
     pipeline_postsim: ImpactsPipelinePostsimConfig = Field(
         default_factory=ImpactsPipelinePostsimConfig
     )
+    delta_baseline: ImpactsDeltaBaselineConfig | None = None
     overrides: Dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("shared_input_cache_folder", "local_inmap_data_folder")

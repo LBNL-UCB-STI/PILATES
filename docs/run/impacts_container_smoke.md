@@ -72,6 +72,13 @@ records its Consist artifact ID. PILATES requires the matching artifact. In
 the live smoke test, the PBF is available at
 `/app/workspace/beam/output/<region>/year-<year>-iteration-<iteration>/.pilates-consist-outputs/beam_run/beam_r5_osm_file_<year>_<iteration>.osm.pbf`.
 
+PILATES mounts the selected BEAM network, emissions skims, and available events
+read-only under `/app/impacts_beam_output`. IMPACTS sees the same BEAM output
+layout and reads the original Consist artifacts. For the UrbanSim HDF5 and OSM
+PBF, PILATES passes the existing `/app/workspace` paths for files in the current
+workspace and uses read-only mounts under `/app/impacts_postsim_inputs` for files
+elsewhere. The live test checks the original files used by these mounts.
+
 R5 builds from one street network file. PILATES selects the first PBF by
 filename in the configured R5 directory and logs any VEX files it excludes
 from the launch copy. PILATES allows a VEX-only directory for BEAM-only runs
@@ -90,19 +97,118 @@ BREATHE specifies its source ATLAS vehicles file through
 archive. In the SF Bay production data, `impacts/emissions/` holds the raw EMFAC
 archive, fleet assignment rules, and vehicle-category catalog.
 `impacts/dispersion/` holds the InMAP grid, NOₓ-to-NO₂ matrix, and AERMOD patterns.
-The scenario resolves these paths under `/app/beam_input/sfbay`. Deploy the updated
+The scenario resolves these paths under `/app/beam_data/sfbay`. Deploy the updated
 production data together with the scenario settings. IMPACTS v0.2.5 omits the
 explicit vehicle-category path when writing derived settings, so the production
 data provides a relative link at `vehicle-tech/emissions/emissions_vehicle_categories.csv`.
 Keep that link until the deployed IMPACTS image preserves the configured path.
 The optional `impacts/baseline/beam_concentration_distribution.parquet` is a
-saved IMPACTS result for delta comparisons and requires an explicit analysis
-setting.
+saved IMPACTS result for delta comparisons.
 
-The BREATHE 2018 Census bundle is distributed under `impacts/census/`. To use it
-offline, unpack the versioned archive into the shared cache directory mounted
-at `/app/impacts_cache`. The UrbanSim HDF5 and the ISRM Zarr use their existing
-inputs and mounts.
+### Select a delta baseline
+
+Set `impacts.delta_baseline.source_uri` in the comparison scenario to any of
+the following:
+
+- A completed PILATES archive folder, such as
+  `/clusterfs/beem-core-data-nfs/pilates-outputs/<baseline-run>`. PILATES mounts
+  its `impacts/` tree. For an archive with multiple recovered postsim trees,
+  set the source to the intended tree or its specific postsim output folder.
+- An IMPACTS output folder, mounted as supplied.
+- A local concentration Parquet path or `file://` URL.
+- An HTTP(S) URL that serves the concentration Parquet.
+
+PILATES records the source as a Consist input and mounts it read-only for
+IMPACTS postsim. Local files and folders are mounted in place. HTTP(S) sources
+are downloaded once into the run's IMPACTS inputs. Set
+`impacts.delta_baseline.sha256` to pin the exact Parquet bytes. For a folder
+source, IMPACTS resolves and verifies the Parquet inside the container.
+
+Folder sources require an IMPACTS image that accepts
+`impacts.analysis.delta_baseline_output_folder` and, when a checksum is set,
+`impacts.analysis.delta_baseline_sha256`. Explicit files and URLs use the
+existing `impacts.analysis.delta_baseline_concentration_distribution_file`.
+The comparison run writes `postprocess/delta_concentrations/concentration_delta.parquet`
+inside its IMPACTS postsim output folder.
+
+#### IMPACTS handoff for the presim layout
+
+Write the processed EMFAC inventory and rate store under
+`<impacts.local_output_folder>/presim/<year>/emissions/`. Keep the generated
+fleet assignments and vehicle types in the sibling `fleet/` directory.
+
+```text
+impacts/output/presim/<year>/
+├── emissions/
+│   ├── inventory/
+│   └── rates/
+└── fleet/
+```
+
+Record those paths in the activities and fleet manifests so PILATES can
+bind the exact files for BEAM and postsim. Keep the raw EMFAC extracts in
+the shared input cache.
+
+#### IMPACTS handoff for the reference scenario
+
+Use **reference scenario** for the selected comparison source and compute
+**current scenario − reference scenario**. IMPACTS should save the exact
+reference Parquet bytes under
+`<impacts.local_input_folder>/reference/beam_concentration_distribution.parquet` for every delta
+run and read that saved file for the calculation.
+
+- For a direct file path, copy the Parquet from the read-only mount.
+- For a mounted IMPACTS output directory, resolve the single
+  `exposure/beam_concentration_distribution.parquet` for the referenced run
+  and copy it. Report missing or ambiguous results before calculating deltas.
+- For a direct HTTP(S) Parquet URL, download the file. For an HTTP(S) output
+  directory, resolve the reference through a published IMPACTS manifest with a
+  portable path to the Parquet.
+
+Verify the supplied SHA-256 when configured and record the resolved source
+and saved file's SHA-256 in the postprocess manifest. Keep the existing
+explicit-file setting compatible during the transition. Once the IMPACTS
+image supports this handoff, PILATES can pass HTTP(S) sources through to
+IMPACTS. Jobs running offline can use a mounted file or folder.
+
+### Shared reference inputs
+
+#### Current Census configuration
+
+The BREATHE 2018 Census bundle is distributed at
+`sfbay/impacts/census/breathe-sfbay-2018-v2.tar.gz` in the BEAM data tree. The
+existing read-only BEAM input mount makes it available at
+`/app/beam_data/sfbay/impacts/census/breathe-sfbay-2018-v2.tar.gz`. Select it
+with `impacts.overrides.exposure.census_bundle` set to
+`impacts/census/breathe-sfbay-2018-v2.tar.gz`.
+
+IMPACTS validates and extracts the bundle into the writable shared cache
+mounted at `/app/impacts_cache`. The bundle supplies the 2018 ACS tables,
+California's 2010 P42 archive, and January 2018 California LUCA block counts
+for offline runs. Subsequent runs can reuse the extracted bundle. The
+UrbanSim HDF5 and the ISRM Zarr use their existing inputs and mounts.
+
+#### BEAM data contract for the next IMPACTS image
+
+PILATES stages the selected BEAM region tree and mounts its parent read-only
+at `/app/beam_data` for both IMPACTS stages. The bridge sets
+`beam.local_input_folder` to `/app/beam_data`. IMPACTS appends `run.region`
+when resolving region-relative paths.
+
+IMPACTS owns the default region-relative paths under `impacts/emissions/`,
+`impacts/dispersion/`, and `impacts/census/`, as well as the `vehicle-tech/`
+template directory. Use exact default paths for the standard layout and honor
+explicit paths for custom data. For SF Bay 2018, use the Census default
+`impacts/census/breathe-sfbay-2018-v2.tar.gz`. Both v1 and v2 have the same
+region and year in their manifests. Validate the selected archive's manifest
+and checksums. When an optional Census bundle is unavailable, log that ACS
+weighting and group quarters allocation are skipped. A missing explicit override
+or a failed bundle validation is an error.
+
+PILATES continues to pass the selected BEAM outputs, OSM PBF, and raw UrbanSim
+HDF5 from Consist. ISRM and the writable shared cache retain their own
+configured locations. Record the resolved shared inputs in the IMPACTS manifests
+and write cache data and scratch outside the read-only data mount.
 
 PILATES archives the presim activities, generated fleet, and postsim results,
 including the emissions, concentration, and exposure tables. IMPACTS postsim runs

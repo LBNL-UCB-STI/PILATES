@@ -50,6 +50,7 @@ from pilates.urbansim.admission import (
     preflight_bootstrap_urbansim_datastore_admission,
 )
 from pilates.utils.admission_helpers import extract_admission_reports
+from pilates.utils.settings_helper import get as get_setting
 from pilates.workflows.orchestrator import run_pilates
 from pilates.workflows.state_helpers import requires_prior_beam_skim_handoff
 from pilates.utils.consist_types import ScenarioWithCoupler
@@ -64,6 +65,7 @@ from pilates.runtime.failure_hints import (
     set_run_failure_context,
 )
 from pilates.runtime import scenario_runtime
+from pilates.runtime.promote_run_archive import promote_run_to_recovery_roots
 from pilates.runtime.run_notifications import (
     ConsistRunNotifier,
     RunNotificationContext,
@@ -482,6 +484,42 @@ def _emit_pre_scenario_failure(
         prepared.run_publisher.on_run_failed(failure_run, error)
 
 
+def _publish_completed_archive(
+    settings: PilatesConfig,
+    archive_run_dir: str,
+    destination_root: str,
+    root_run_id: Optional[str],
+) -> None:
+    # Reopen the finalized archive database instead of using the closed run tracker.
+    cr.set_tracker(None)
+    promotion_settings = settings.model_copy(
+        update={
+            "run": settings.run.model_copy(
+                update={"recovery_archive_roots": [destination_root]}
+            )
+        }
+    )
+    try:
+        result = promote_run_to_recovery_roots(
+            promotion_settings,
+            archive_run_dir=archive_run_dir,
+            root_run_id=root_run_id,
+        )
+        if not result.success:
+            raise RuntimeError(f"Archive promotion to {destination_root} failed")
+    except Exception:
+        clear_run_failure_context()
+        logger.error(
+            "Simulation completed. To retry archive promotion, use "
+            "pilates.runtime.promote_run_archive with --run-dir %r --root %r "
+            "(Consist root run ID: %s).",
+            archive_run_dir,
+            destination_root,
+            root_run_id,
+        )
+        raise
+
+
 def main(
     *,
     settings: Optional[PilatesConfig] = None,
@@ -510,6 +548,8 @@ def main(
     local_run_dir = prepared.local_run_dir
     local_consist_db_path = prepared.local_consist_db_path
     archive_consist_db_path = prepared.archive_consist_db_path
+    publish_archive_to = get_setting(settings, "run.publish_archive_to")
+    root_run_id = None
     run_succeeded = False
 
     original_signal_handlers: Dict[int, Any] = {}
@@ -586,6 +626,8 @@ def main(
             model="pilates_orchestrator",
             **scenario_kwargs,
         ) as scenario:
+            if publish_archive_to:
+                root_run_id = cr.current_run_id()
             # ponytail: bootstrap_initialization is retired; admit initial inputs
             # directly on fresh start or restart at the initial workflow boundary.
             if not is_restart_run or _is_at_initial_workflow_boundary(state):
@@ -635,13 +677,13 @@ def main(
         try:
             try:
                 snapshot_ok = snapshot_manager.final_snapshot()
-                if not snapshot_ok:
+                if not snapshot_ok or (run_succeeded and publish_archive_to):
                     mirror_consist_db_to_archive(
                         local_consist_db_path,
                         archive_consist_db_path,
                         tracker=tracker,
                     )
-                if run_succeeded and snapshot_ok:
+                if run_succeeded and snapshot_ok and not publish_archive_to:
                     log_promotion_instructions_on_success(
                         logger=logger,
                         context=RUN_FAILURE_CONTEXT,
@@ -654,3 +696,8 @@ def main(
                     signal.signal(sig, handler)
                 except (ValueError, OSError):
                     pass
+
+    if publish_archive_to:
+        _publish_completed_archive(
+            settings, archive_run_dir, publish_archive_to, root_run_id
+        )

@@ -9,7 +9,7 @@ import yaml
 from pilates.generic.runner import GenericRunner
 from pilates.impacts.outputs import ImpactsPresimOutputs
 from pilates.impacts.settings_bridge import (
-    BEAM_INPUT_CONTAINER_DIR,
+    BEAM_DATA_CONTAINER_DIR,
     INPUT_CACHE_CONTAINER_DIR,
     WORKSPACE_CONTAINER_DIR,
     _to_container_path,
@@ -57,7 +57,7 @@ class ImpactsPresimRunner(GenericRunner[None, ImpactsPresimOutputs, Workspace]):
         _, image = self.get_model_and_image(settings, "impacts")
         volumes = {
             workspace.get_beam_mutable_data_dir(): {
-                "bind": BEAM_INPUT_CONTAINER_DIR,
+                "bind": BEAM_DATA_CONTAINER_DIR,
                 "mode": "ro",
             },
             workspace.full_path: {"bind": WORKSPACE_CONTAINER_DIR, "mode": "rw"},

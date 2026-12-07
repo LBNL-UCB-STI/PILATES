@@ -18,10 +18,15 @@ import yaml
 from pilates.config import resolve_config_dict, validate_config
 from pilates.generic.runner import GenericRunner
 from pilates.impacts.settings_bridge import (
+    BEAM_OUTPUT_CONTAINER_DIR,
     WORKSPACE_CONTAINER_DIR,
 )
 from pilates.runtime.launcher import main as run_pilates
-from pilates.workflows.artifact_keys import BEAM_R5_OSM_FILE
+from pilates.workflows.artifact_keys import (
+    BEAM_EMISSIONS_SKIMS,
+    BEAM_NETWORK_FINAL,
+    BEAM_R5_OSM_FILE,
+)
 from scripts.run_impacts_container_smoke import (
     check_dispersion_outputs,
     check_generated_fleet_files,
@@ -81,9 +86,10 @@ def run_live_smoke(root: Path, *, impacts_image: str) -> None:
     )
     baseline_dir = root / "urbansim-data"
     baseline_dir.mkdir(parents=True, exist_ok=True)
+    population_source = baseline_dir / "custom_mpo_06197001_model_data_2018.h5"
     shutil.copy2(
         FIXTURE / "population/model_data_2018.h5",
-        baseline_dir / "custom_mpo_06197001_model_data_2018.h5",
+        population_source,
     )
     config["urbansim"]["local_data_input_folder"] = str(baseline_dir)
     config["postprocessing"] = None
@@ -122,6 +128,7 @@ def run_live_smoke(root: Path, *, impacts_image: str) -> None:
         },
     )
     settings = validate_config(config)
+    postsim_mounts: dict[str, tuple[Path, str]] = {}
 
     def run_docker(*, image, volumes, command, working_dir, environment=None, **_):
         args = [
@@ -156,6 +163,9 @@ def run_live_smoke(root: Path, *, impacts_image: str) -> None:
             args += ["--env", f"{key}={value}"]
         container_command = GenericRunner._build_full_command(command)
         if container_command[0] == "postsim":
+            postsim_mounts.update(
+                {target: (Path(host), mode) for host, target, mode in mounts}
+            )
             host = next(
                 Path(host)
                 for host, target, _ in mounts
@@ -178,7 +188,7 @@ def run_live_smoke(root: Path, *, impacts_image: str) -> None:
     # Use real containers with networking disabled to verify the fixture is self-contained.
     with patch.object(GenericRunner, "run_container", staticmethod(run_docker)):
         run_pilates(settings=settings)
-    check_live_outputs(workspace)
+    check_live_outputs(workspace, postsim_mounts, population_source)
 
 
 def workspace_path(workspace: Path, container_path: str) -> Path:
@@ -241,7 +251,20 @@ def check_presim_outputs(workspace: Path) -> None:
         raise RuntimeError(f"Presim output validation failed: {exc}") from exc
 
 
-def check_live_outputs(workspace: Path) -> None:
+def check_live_outputs(
+    workspace: Path,
+    postsim_mounts: dict[str, tuple[Path, str]],
+    population_source: Path,
+) -> None:
+    def resolve_source_path(path: str) -> Path:
+        mounted = postsim_mounts.get(path)
+        if mounted is not None:
+            host, mode = mounted
+            if mode != "ro":
+                raise RuntimeError(f"Postsim input {path} must be mounted read-only.")
+            return host
+        return workspace_path(workspace, path)
+
     postsim = workspace / f"impacts/output/impacts-postsim--sfbay--{RUN_LABEL}"
     manifest = read_yaml(postsim / "pipeline_manifest.yaml")
     inputs = read_yaml(workspace_path(workspace, manifest["preprocess_manifest_path"]))[
@@ -288,16 +311,32 @@ def check_live_outputs(workspace: Path) -> None:
             f"{inputs['osm_network']['source_path']}"
         )
 
-    staged = workspace / f"impacts/input/beam-output/{YEAR}"
-    for key, relative in (
-        ("network", "network.csv.gz"),
-        ("emissions_skims_input", "ITERS/it.0/0.skimsEmissions.parquet"),
+    artifacts = beam_output / ".pilates-consist-outputs/beam_run"
+    for key, relative, artifact in (
+        ("network", "network.csv.gz", f"{BEAM_NETWORK_FINAL}_{YEAR}_0.csv.gz"),
+        (
+            "emissions_skims_input",
+            "ITERS/it.0/0.skimsEmissions.parquet",
+            f"{BEAM_EMISSIONS_SKIMS}_{YEAR}_0.parquet",
+        ),
     ):
-        path = workspace_path(workspace, inputs[key]["source_path"])
-        if path != staged / relative or not cmp(
-            path, beam_output / relative, shallow=False
+        source = inputs[key]["source_path"]
+        path = resolve_source_path(source)
+        if (
+            source != f"{BEAM_OUTPUT_CONTAINER_DIR}/{relative}"
+            or not path.samefile(artifacts / artifact)
+            or not cmp(path, beam_output / relative, shallow=False)
         ):
             raise RuntimeError(f"Postsim did not use the final BEAM {key}.")
+    population_path = resolve_source_path(
+        manifest["population_inputs"]["h5"]["source_path"]
+    )
+    if not population_path.samefile(population_source):
+        raise RuntimeError("Postsim must use the original UrbanSim HDF5.")
+    if (workspace / "impacts/input/beam-output").exists():
+        raise RuntimeError(
+            "PILATES copied postsim inputs into the IMPACTS input folder."
+        )
 
     skims = pd.read_parquet(beam_output / "ITERS/it.0/0.skimsEmissions.parquet")
     network = pd.read_csv(beam_output / "network.csv.gz", usecols=["linkId"])
@@ -404,7 +443,7 @@ def check_live_outputs(workspace: Path) -> None:
         workspace / "beam/input/sfbay",
         FIXTURE / "inmap/isrm_sample.zarr",
         manifest["population_inputs"],
-        workspace_root=workspace,
+        resolve_source_path=resolve_source_path,
         fixture_h5=FIXTURE / "population/model_data_2018.h5",
     )
     print(

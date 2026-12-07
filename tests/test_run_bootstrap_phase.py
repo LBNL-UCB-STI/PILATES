@@ -1859,8 +1859,14 @@ def test_main_strict_bootstrap_admission_rejects_before_seeding_or_model_executi
         tmp_path,
         run_models=True,
     )
+    prepared.settings.run = SimpleNamespace(publish_archive_to=str(tmp_path / "shared"))
 
     monkeypatch.setattr(run_module, "_prepare_run_context", lambda **_kwargs: prepared)
+    monkeypatch.setattr(
+        run_module,
+        "_publish_completed_archive",
+        lambda *_args: events.append("archive_promotion"),
+    )
     monkeypatch.setattr(
         run_module,
         "_build_scenario_runtime_contract",

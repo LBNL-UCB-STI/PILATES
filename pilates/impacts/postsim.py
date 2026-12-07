@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
 import yaml
 
 from pilates.generic.runner import GenericRunner
+from pilates.impacts.delta_baseline import delta_baseline_container_path
 from pilates.impacts.outputs import ImpactsPostsimOutputs
 from pilates.impacts.settings_bridge import (
-    BEAM_INPUT_CONTAINER_DIR,
+    BEAM_DATA_CONTAINER_DIR,
+    BEAM_OUTPUT_CONTAINER_DIR,
     INPUT_CACHE_CONTAINER_DIR,
+    POSTSIM_INPUT_CONTAINER_DIR,
     WORKSPACE_CONTAINER_DIR,
     _to_container_path,
     build_pilates_bridge_settings,
@@ -33,16 +36,20 @@ class ImpactsPostsimRunner(
         model_name: str,
         state: WorkflowState,
         *,
+        beam_output_files: Mapping[str, Path] | None = None,
         beam_osm_file: Path | None = None,
         beam_osm_artifact_id: str | None = None,
         population_h5: Path | None = None,
         fleet_manifest: Path | None = None,
+        delta_baseline: Path | None = None,
     ) -> None:
         super().__init__(model_name, state)
+        self.beam_output_files = beam_output_files or {}
         self.beam_osm_file = beam_osm_file
         self.beam_osm_artifact_id = beam_osm_artifact_id
         self.population_h5 = population_h5
         self.fleet_manifest = fleet_manifest
+        self.delta_baseline = delta_baseline
 
     def _run(
         self,
@@ -53,6 +60,10 @@ class ImpactsPostsimRunner(
         cfg = settings.impacts
         if cfg is None:
             raise ValueError("Impacts config is missing")
+        if cfg.delta_baseline and (
+            self.delta_baseline is None or not self.delta_baseline.exists()
+        ):
+            raise FileNotFoundError("Missing bound IMPACTS delta baseline source")
 
         bridge = build_pilates_bridge_settings(
             settings,
@@ -60,18 +71,52 @@ class ImpactsPostsimRunner(
             workspace,
             stage="postsim",
             beam_output_dir=beam_output_dir,
+            beam_output_container_dir=(
+                BEAM_OUTPUT_CONTAINER_DIR if self.beam_output_files else None
+            ),
             beam_osm_file=self.beam_osm_file,
             beam_osm_artifact_id=self.beam_osm_artifact_id,
             population_h5=self.population_h5,
             fleet_manifest=self.fleet_manifest,
+            delta_baseline=self.delta_baseline,
         )
         volumes = {
             workspace.get_beam_mutable_data_dir(): {
-                "bind": BEAM_INPUT_CONTAINER_DIR,
+                "bind": BEAM_DATA_CONTAINER_DIR,
                 "mode": "ro",
             },
             workspace.full_path: {"bind": WORKSPACE_CONTAINER_DIR, "mode": "rw"},
         }
+        for relative, source in self.beam_output_files.items():
+            if not source.is_file():
+                raise FileNotFoundError(f"Missing bound IMPACTS BEAM input: {source}")
+            volumes[str(source)] = {
+                "bind": f"{BEAM_OUTPUT_CONTAINER_DIR}/{relative}",
+                "mode": "ro",
+            }
+        impacts_bridge = bridge["impacts"]
+        for source, target in (
+            (
+                self.population_h5,
+                impacts_bridge.get("exposure", {}).get("population_h5"),
+            ),
+            (
+                self.beam_osm_file,
+                impacts_bridge.get("emissions", {}).get("osm_network_file"),
+            ),
+            (self.fleet_manifest, impacts_bridge.get("presim_fleet_manifest")),
+        ):
+            if (
+                source is not None
+                and target
+                and target.startswith(f"{POSTSIM_INPUT_CONTAINER_DIR}/")
+            ):
+                volumes[str(source)] = {"bind": target, "mode": "ro"}
+        if self.delta_baseline is not None:
+            volumes[str(self.delta_baseline)] = {
+                "bind": delta_baseline_container_path(self.delta_baseline),
+                "mode": "ro",
+            }
         inmap_settings = bridge["impacts"].get("dispersions", {}).get("inmap", {})
         isrm_zarr = inmap_settings.get("isrm_zarr")
         cache_folder = resolve_shared_input_cache_folder(settings)

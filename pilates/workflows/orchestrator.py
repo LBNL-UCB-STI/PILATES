@@ -49,6 +49,7 @@ from pilates.workflows.artifact_keys import (
     BEAM_VEHICLES_IN,
     FINAL_SKIMS_OMX,
     IMPACTS_ACTIVITIES_DIR,
+    IMPACTS_DELTA_BASELINE,
     IMPACTS_FLEET_DIR,
     IMPACTS_FLEET_MANIFEST,
     LINKSTATS,
@@ -1184,7 +1185,6 @@ def _run_supply_demand_loop(
         if active_recorder is None and settings.impacts.pipeline_postsim.exposure:
             validate_impacts_exposure_population(
                 settings=settings,
-                workspace=workspace,
                 sim_state=sim_state,
                 year=resolve_forecast_year(state) or year,
             )
@@ -1333,6 +1333,22 @@ def run_pilates(
         on_activity_demand_boundary=on_activity_demand_boundary,
         plan_recorder=plan_recorder,
     )
+    baseline_input = None
+    baseline = get_setting(settings, "impacts.delta_baseline")
+    if baseline is not None and get_setting(settings, "run.models.impacts"):
+        if not settings.impacts.pipeline_postsim.exposure:
+            raise ValueError("IMPACTS delta analysis requires postsim exposure")
+        if plan_recorder is not None:
+            baseline_input = Path("<configured IMPACTS delta baseline>")
+        else:
+            from pilates.impacts.delta_baseline import resolve_delta_baseline
+
+            path, origin = resolve_delta_baseline(
+                baseline, Path(workspace.get_impacts_input_dir())
+            )
+            baseline_input = scenario.add_input(
+                path, key=IMPACTS_DELTA_BASELINE, hashing_strategy="full", **origin
+            )
     sim_state = bootstrap_initial_state(
         scenario=env.scenario,
         settings=env.settings,
@@ -1341,6 +1357,11 @@ def run_pilates(
         last_synced=env.last_synced,
         plan_recorder=env.plan_recorder,
     )
+    if baseline_input is not None:
+        sim_state = replace(
+            sim_state,
+            extras={**sim_state.extras, IMPACTS_DELTA_BASELINE: baseline_input},
+        )
 
     last_year: int | None = None
     for year in env.state:

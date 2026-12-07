@@ -6,13 +6,16 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, Literal
 
+from pilates.impacts.delta_baseline import delta_baseline_container_path
 from pilates.utils.io import get_traffic_assignment_model
 from pilates.utils.settings_helper import get as get_setting
 from pilates.workflows.state_helpers import resolve_forecast_year
 
-BEAM_INPUT_CONTAINER_DIR = "/app/beam_input"
+BEAM_DATA_CONTAINER_DIR = "/app/beam_data"
+BEAM_OUTPUT_CONTAINER_DIR = "/app/impacts_beam_output"
 WORKSPACE_CONTAINER_DIR = "/app/workspace"
 INPUT_CACHE_CONTAINER_DIR = "/app/impacts_cache"
+POSTSIM_INPUT_CONTAINER_DIR = "/app/impacts_postsim_inputs"
 
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
@@ -28,6 +31,14 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
 def _to_container_path(container_root: str, host_path: str, host_root: str) -> str:
     relpath = os.path.relpath(host_path, host_root)
     return posixpath.normpath(posixpath.join(container_root, *Path(relpath).parts))
+
+
+def _workspace_input_path(workspace: Any, source: Path, mount_name: str) -> str:
+    root = Path(workspace.full_path).resolve()
+    path = source.resolve()
+    if path.is_relative_to(root):
+        return (Path(WORKSPACE_CONTAINER_DIR) / path.relative_to(root)).as_posix()
+    return f"{POSTSIM_INPUT_CONTAINER_DIR}/{mount_name}"
 
 
 def resolve_shared_input_cache_folder(settings: Any) -> Path:
@@ -64,10 +75,12 @@ def build_pilates_bridge_settings(
     *,
     stage: Literal["presim", "postsim"],
     beam_output_dir: Path | None = None,
+    beam_output_container_dir: str | None = None,
     beam_osm_file: Path | None = None,
     beam_osm_artifact_id: str | None = None,
     population_h5: Path | None = None,
     fleet_manifest: Path | None = None,
+    delta_baseline: Path | None = None,
 ) -> Dict[str, Any]:
     """
     Build the PILATES->IMPACTS bridge settings dict for the given stage,
@@ -119,13 +132,27 @@ def build_pilates_bridge_settings(
                 raise FileNotFoundError(
                     f"Missing bound IMPACTS fleet manifest: {fleet_manifest}"
                 )
-            workspace_root = Path(workspace.full_path).resolve()
-            relative_manifest = fleet_manifest.resolve().relative_to(workspace_root)
-            impacts_section["presim_fleet_manifest"] = (
-                Path(WORKSPACE_CONTAINER_DIR) / relative_manifest
-            ).as_posix()
+            impacts_section["presim_fleet_manifest"] = _workspace_input_path(
+                workspace, fleet_manifest, "fleet_manifest.yaml"
+            )
 
     if stage == "postsim":
+        if delta_baseline is not None:
+            analysis = impacts_section.setdefault("analysis", {})
+            container_path = delta_baseline_container_path(delta_baseline)
+            if delta_baseline.is_dir():
+                analysis.pop("delta_baseline_concentration_distribution_file", None)
+                analysis["delta_baseline_output_folder"] = container_path
+                if cfg.delta_baseline and cfg.delta_baseline.sha256:
+                    analysis["delta_baseline_sha256"] = (
+                        cfg.delta_baseline.sha256.lower()
+                    )
+            else:
+                analysis.pop("delta_baseline_output_folder", None)
+                analysis.pop("delta_baseline_sha256", None)
+                analysis["delta_baseline_concentration_distribution_file"] = (
+                    container_path
+                )
         impacts_section["pipeline"]["postsim"]["exposure"] = (
             cfg.pipeline_postsim.exposure
         )
@@ -135,25 +162,19 @@ def build_pilates_bridge_settings(
                     "IMPACTS exposure requires the UrbanSim HDF5 artifact for "
                     f"forecast year {forecast_year}."
                 )
-            population_h5_container_path = _to_container_path(
-                WORKSPACE_CONTAINER_DIR,
-                str(population_h5),
-                str(Path(workspace.full_path).resolve()),
-            )
             exposure = impacts_section.setdefault("exposure", {})
-            exposure["population_h5"] = population_h5_container_path
+            exposure["population_h5"] = _workspace_input_path(
+                workspace, population_h5, "urbansim.h5"
+            )
         if beam_osm_file is not None:
             if not beam_osm_file.is_file() or not beam_osm_artifact_id:
                 raise ValueError(
                     "IMPACTS requires a materialized BEAM OSM artifact and ID."
                 )
-            relative_osm = beam_osm_file.resolve().relative_to(
-                Path(workspace.full_path).resolve()
-            )
             emissions = impacts_section.setdefault("emissions", {})
-            emissions["osm_network_file"] = (
-                Path(WORKSPACE_CONTAINER_DIR) / relative_osm
-            ).as_posix()
+            emissions["osm_network_file"] = _workspace_input_path(
+                workspace, beam_osm_file, "network.osm.pbf"
+            )
             emissions["osm_network_artifact_id"] = beam_osm_artifact_id
 
     return {
@@ -170,8 +191,9 @@ def build_pilates_bridge_settings(
             },
         },
         "beam": {
-            "local_input_folder": BEAM_INPUT_CONTAINER_DIR,
-            "local_output_folder": _to_container_path(
+            "local_input_folder": BEAM_DATA_CONTAINER_DIR,
+            "local_output_folder": beam_output_container_dir
+            or _to_container_path(
                 WORKSPACE_CONTAINER_DIR, str(beam_output), workspace.full_path
             ),
             "router_directory": settings.beam.router_directory,

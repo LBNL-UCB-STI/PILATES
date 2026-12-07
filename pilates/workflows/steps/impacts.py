@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 from consist import (
+    Artifact,
     CacheOptions,
     OutputArtifactSpec,
     define_step,
@@ -20,7 +20,7 @@ from pilates.impacts.settings_bridge import (
     presim_fleet_manifest_path,
 )
 from pilates.urbansim.admission import check_urbansim_datastore_identity
-from pilates.utils.coupler_helpers import artifact_to_existing_path
+from pilates.utils import consist_runtime as cr
 from pilates.utils.io import get_land_use_model
 from pilates.utils.settings_helper import get as get_setting
 from pilates.workflows.artifact_keys import (
@@ -28,6 +28,8 @@ from pilates.workflows.artifact_keys import (
     BEAM_NETWORK_FINAL,
     BEAM_R5_OSM_FILE,
     IMPACTS_ACTIVITIES_DIR,
+    IMPACTS_DELTA_BASELINE,
+    IMPACTS_DELTA_CONCENTRATIONS,
     IMPACTS_EXPOSURE_TABLE,
     IMPACTS_FLEET_DIR,
     IMPACTS_FLEET_MANIFEST,
@@ -51,7 +53,6 @@ from pilates.workflows.contracts import (
 from pilates.workflows.sim_state import ArtifactRef, SimState
 from pilates.workflows.state import WorkflowState
 from pilates.workflows.state_helpers import resolve_forecast_year
-from pilates.workflows.steps.beam import _beam_run_native_output_paths
 from pilates.workflows.steps.shared import (
     _build_step_call_inputs,
     _native_contract_output_paths,
@@ -126,6 +127,10 @@ def _postsim_paths(*, settings, state, workspace, **_):
         paths[IMPACTS_EXPOSURE_TABLE] = (
             root / "exposure/beam_concentration_distribution.parquet"
         )
+    if settings.impacts.delta_baseline:
+        paths[IMPACTS_DELTA_CONCENTRATIONS] = (
+            root / "postprocess/delta_concentrations/concentration_delta.parquet"
+        )
     return paths
 
 
@@ -147,12 +152,22 @@ def _exposure_population_source(
     return USIM_POPULATION_SOURCE_H5, baseline
 
 
+def _postsim_source_path(source: ArtifactRef | None) -> Path | None:
+    if isinstance(source, Artifact):
+        tracker = cr.current_tracker() or source.resolver
+        if tracker is not None:
+            # An invocation may carry a nominal scratch path after its bytes moved.
+            return tracker.resolve_artifact_path(source, ignore_runtime_abs_path=True)
+        return source.path
+    return source
+
+
 def validate_impacts_exposure_population(
-    *, settings: PilatesConfig, workspace: Workspace, sim_state: SimState, year: int
+    *, settings: PilatesConfig, sim_state: SimState, year: int
 ) -> None:
     key, source = _exposure_population_source(settings, sim_state, year)
-    file_path = artifact_to_existing_path(source, workspace=workspace)
-    if file_path is None or not Path(file_path).is_file():
+    file_path = _postsim_source_path(source)
+    if file_path is None or not file_path.is_file():
         raise FileNotFoundError(
             f"IMPACTS exposure cannot open the UrbanSim HDF5 for {year}: "
             f"{getattr(source, 'uri', source)}"
@@ -177,7 +192,7 @@ def validate_impacts_exposure_population(
             settings, "urbansim.admission.initial_datastore.expectation"
         )
         if expectation is not None:
-            report = check_urbansim_datastore_identity(Path(file_path), expectation)
+            report = check_urbansim_datastore_identity(file_path, expectation)
             if report.outcome != "verified":
                 raise ValueError(
                     f"IMPACTS exposure UrbanSim baseline HDF5 for {year} failed "
@@ -187,21 +202,20 @@ def validate_impacts_exposure_population(
 
 def _postsim_inputs(*, settings, state, workspace, sim_state: SimState, **_):
     year = resolve_forecast_year(state) or settings.run.start_year
-    root = Path(workspace.get_impacts_input_dir()) / "beam-output" / str(year)
     required = (BEAM_EMISSIONS_SKIMS, BEAM_NETWORK_FINAL)
     candidates = {role: sim_state.extras.get(role) for role in required}
-    destinations = {
-        BEAM_EMISSIONS_SKIMS: root / "ITERS/it.0/0.skimsEmissions.parquet",
-        BEAM_NETWORK_FINAL: root / "network.csv.gz",
-        "impacts_beam_events": root / "ITERS/it.0/0.events.parquet",
-    }
     if settings.impacts.pipeline_postsim.exposure:
         population_key, population_h5 = _exposure_population_source(
             settings, sim_state, year
         )
         required += (population_key,)
         candidates[population_key] = population_h5
-        destinations[population_key] = root / "population" / "urbansim.h5"
+
+    if settings.impacts.delta_baseline:
+        required += (IMPACTS_DELTA_BASELINE,)
+        candidates[IMPACTS_DELTA_BASELINE] = sim_state.extras.get(
+            IMPACTS_DELTA_BASELINE
+        )
 
     required += (BEAM_R5_OSM_FILE,)
     osm = sim_state.extras.get(BEAM_R5_OSM_FILE)
@@ -222,20 +236,8 @@ def _postsim_inputs(*, settings, state, workspace, sim_state: SimState, **_):
                     "IMPACTS requires the OSM PBF, network and skims from the "
                     f"same BEAM run for year {year}, iteration {state.iteration}."
                 )
-        osm_key = BEAM_R5_OSM_FILE + suffix
-        osm_path = _beam_run_native_output_paths(
-            settings=settings, state=state, workspace=workspace
-        )[osm_key]
-        if not osm_path.resolve().is_relative_to(Path(workspace.full_path).resolve()):
-            osm_path = root / f"iteration-{state.iteration}" / osm_path.name
-        destinations[BEAM_R5_OSM_FILE] = osm_path
         candidates[BEAM_R5_OSM_FILE] = osm
     required += (IMPACTS_ACTIVITIES_DIR, IMPACTS_FLEET_MANIFEST, IMPACTS_FLEET_DIR)
-    destinations[IMPACTS_ACTIVITIES_DIR] = presim_fleet_manifest_path(
-        settings, workspace, year
-    ).parent
-    destinations[IMPACTS_FLEET_MANIFEST] = root / "presim/fleet_manifest.yaml"
-    destinations[IMPACTS_FLEET_DIR] = presim_fleet_dir_path(settings, workspace, year)
     return _build_step_call_inputs(
         candidates={
             **candidates,
@@ -246,16 +248,13 @@ def _postsim_inputs(*, settings, state, workspace, sim_state: SimState, **_):
         },
         required_roles=required,
         optional_roles=("impacts_beam_events",),
-        logical_destinations=destinations,
+        logical_destinations={
+            IMPACTS_ACTIVITIES_DIR: presim_fleet_manifest_path(
+                settings, workspace, year
+            ).parent,
+            IMPACTS_FLEET_DIR: presim_fleet_dir_path(settings, workspace, year),
+        },
     )
-
-
-def _postsim_execution_options(*, step_inputs: StepCallInputs, **_):
-    options = _native_execution_options(step_inputs=step_inputs)
-    osm = step_inputs.inputs.get(BEAM_R5_OSM_FILE)
-    if osm is None:
-        return options
-    return replace(options, runtime_kwargs={"beam_osm_artifact_id": str(osm.id)})
 
 
 @define_step(
@@ -281,6 +280,7 @@ def _native_impacts_presim(
     name_template="impacts_postsim__y{year}__i{iteration}__phase_{phase}",
     inputs={BEAM_EMISSIONS_SKIMS: None, BEAM_NETWORK_FINAL: None},
     optional_input_keys=(
+        IMPACTS_DELTA_BASELINE,
         IMPACTS_ACTIVITIES_DIR,
         IMPACTS_FLEET_DIR,
         IMPACTS_FLEET_MANIFEST,
@@ -301,36 +301,45 @@ def _native_impacts_presim(
 )
 @require_runtime_kwargs("settings", "state", "workspace")
 def _native_impacts_postsim(
-    skims_emissions_parquet: Path,
-    beam_network_final: Path,
+    skims_emissions_parquet: Artifact,
+    beam_network_final: Artifact,
     *,
     settings: PilatesConfig,
     state: WorkflowState,
     workspace: Workspace,
-    impacts_fleet_manifest: Path | None = None,
+    impacts_fleet_manifest: Artifact | None = None,
     impacts_activities_dir: Path | None = None,
     impacts_fleet_dir: Path | None = None,
-    impacts_beam_events: Path | None = None,
-    beam_r5_osm_file: Path | None = None,
-    beam_osm_artifact_id: str | None = None,
-    usim_forecast_output: Path | None = None,
-    usim_population_source_h5: Path | None = None,
+    impacts_beam_events: Artifact | None = None,
+    beam_r5_osm_file: Artifact | None = None,
+    usim_forecast_output: Artifact | None = None,
+    usim_population_source_h5: Artifact | None = None,
+    impacts_delta_baseline: Artifact | None = None,
 ) -> None:
-    # IMPACTS resolves these staged directories and events through its settings and manifests.
-    del settings, impacts_activities_dir, impacts_fleet_dir, impacts_beam_events
-    root = beam_network_final.parent
-    if skims_emissions_parquet != root / "ITERS/it.0/0.skimsEmissions.parquet":
-        raise ValueError(
-            "IMPACTS requires the network and skims staged for the same BEAM run."
+    # IMPACTS resolves these presim directories through its settings and manifests.
+    del settings, impacts_activities_dir, impacts_fleet_dir
+    beam_output_files = {
+        "network.csv.gz": _postsim_source_path(beam_network_final),
+        "ITERS/it.0/0.skimsEmissions.parquet": _postsim_source_path(
+            skims_emissions_parquet
+        ),
+    }
+    if impacts_beam_events is not None:
+        beam_output_files["ITERS/it.0/0.events.parquet"] = _postsim_source_path(
+            impacts_beam_events
         )
     ImpactsPostsimRunner(
         "impacts_postsim",
         state,
-        beam_osm_file=beam_r5_osm_file,
-        beam_osm_artifact_id=beam_osm_artifact_id,
-        population_h5=usim_forecast_output or usim_population_source_h5,
-        fleet_manifest=impacts_fleet_manifest,
-    ).run(root, workspace)
+        beam_output_files=beam_output_files,
+        beam_osm_file=_postsim_source_path(beam_r5_osm_file),
+        beam_osm_artifact_id=str(beam_r5_osm_file.id) if beam_r5_osm_file else None,
+        population_h5=_postsim_source_path(
+            usim_forecast_output or usim_population_source_h5
+        ),
+        fleet_manifest=_postsim_source_path(impacts_fleet_manifest),
+        delta_baseline=_postsim_source_path(impacts_delta_baseline),
+    ).run(None, workspace)
 
 
 def _impacts_cache(*, state, **_) -> CacheOptions:
@@ -360,6 +369,6 @@ impacts_postsim = StepDefinition(
     project_outputs=lambda outputs, **_: outputs,
     input_contract=_IMPACTS_INPUT_CONTRACT,
     outputs=_postsim_paths,
-    execution_options=_postsim_execution_options,
+    execution_options=_native_execution_options,
     cache_options=_impacts_cache,
 )
