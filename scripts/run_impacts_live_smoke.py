@@ -36,6 +36,8 @@ from scripts.run_impacts_container_smoke import (
     check_dispersion_outputs,
     check_generated_fleet_files,
     check_inventory_totals,
+    check_sphere_outputs,
+    prepare_sphere_inputs,
     require_docker,
     run_logged_container,
     smoke_run_directory,
@@ -142,15 +144,10 @@ def run_live_smoke(
     )
     expected_h5 = FIXTURE / "population/model_data_2018.h5"
     if sphere_image is not None:
-        # The fixture numbers its blocks 1 to 8. SPHERE needs census block IDs.
-        for name in ("households", "blocks"):
-            table = pd.read_hdf(population_source, f"/{YEAR}/{name}")
-            table["block_id"] = f"{SPHERE_TRACT}100" + table["block_id"].astype(str)
-            table.to_hdf(population_source, key=f"/{YEAR}/{name}")
+        rates = root / "sphere-rates.csv"
+        prepare_sphere_inputs(population_source, rates, SPHERE_TRACT)
         expected_h5 = root / "expected-population.h5"
         shutil.copy2(population_source, expected_h5)
-        rates = root / "sphere-rates.csv"
-        write_made_up_rates(rates)
         config["run"]["models"]["sphere"] = "sphere"
         config["infrastructure"]["docker_images"]["sphere"] = sphere_image
         config["sphere"] = {"baseline_outcomes_file": str(rates)}
@@ -231,61 +228,15 @@ def run_live_smoke(
         run_pilates(settings=settings)
     check_live_outputs(workspace, postsim_mounts, population_source, expected_h5)
     if sphere_image is not None:
-        check_sphere_outputs(workspace, has_reference=baseline is not None)
+        check_sphere_outputs(
+            workspace,
+            workspace / f"sphere/output/{YEAR}/{RUN_NAME}",
+            workspace / f"impacts/output/impacts-postsim--sfbay--{RUN_LABEL}/exposure",
+            has_reference=baseline is not None,
+        )
     if baseline is not None:
         check_delta_outputs(workspace, postsim_mounts, baseline)
         check_published_archive(workspace, published / workspace.name)
-
-
-def write_made_up_rates(path: Path) -> None:
-    """County all-cause mortality of 1% at every age, for SPHERE's run_02."""
-    ages = ["<1 year", "1 to 4"]
-    ages += [f"{age} to {age + 4}" for age in range(5, 85, 5)] + ["85 plus"]
-    pd.DataFrame(
-        {
-            "geoid": SPHERE_TRACT[:5],
-            "geolevl": "county",
-            "age_grp": ages,
-            "sex_grp": "Both",
-            "race_grp": "Total",
-            "otcm_nm": "All-cause mortality",
-            "year": 2019,
-            "source": "IHME",
-            "mx": 0.01,
-            "mx_lower": 0.008,
-            "mx_upper": 0.012,
-            "q_flag": 0,
-        }
-    ).to_csv(path, index=False)
-
-
-def check_sphere_outputs(workspace: Path, *, has_reference: bool) -> None:
-    output = workspace / f"sphere/output/{YEAR}/{RUN_NAME}"
-    exposure = (
-        workspace / f"impacts/output/impacts-postsim--sfbay--{RUN_LABEL}/exposure"
-    )
-    people = pd.read_parquet(exposure / "beam_population_distribution.parquet")
-    manifest = read_yaml(output / "sphere_manifest.yaml")
-    if manifest["population"]["people_used"] != len(people):
-        raise RuntimeError("SPHERE did not use every IMPACTS resident.")
-    pm25 = pd.read_parquet(
-        exposure / "beam_concentration_distribution.parquet"
-    ).set_index("aermod_cell_id")["TotalPM25"]
-    adults = people.loc[people.age >= 18, "aermod_cell_id"]
-    # SPHERE uses a relative risk of 1.03 per 5 ug/m3 for PM2.5 and all-cause mortality.
-    expected = (0.01 * (1 - 1.03 ** (-pm25.loc[adults] / 5))).sum()
-    totals = pd.read_csv(output / "totals_all.csv")
-    totals = totals[totals.run_id.eq("run_02") & totals.pollutant.eq("PM25")]
-    deaths = totals.set_index("comparison")["y_central_pt"]
-    if not np.isclose(deaths["counterfactual_vs_current"], expected, rtol=1e-6, atol=0):
-        raise RuntimeError("SPHERE deaths differ from the hand calculation.")
-    if ("reference_vs_current" in deaths) != has_reference:
-        raise RuntimeError("SPHERE must compare with the IMPACTS delta baseline.")
-    if has_reference and not deaths["reference_vs_current"] > 0:
-        raise RuntimeError("Deaths must rise against the halved baseline.")
-    if list(workspace.rglob("sphere-rates.csv")):
-        raise RuntimeError("The restricted health rates were copied into the run.")
-    print(f"Verified SPHERE results for {len(people)} residents.")
 
 
 def workspace_path(workspace: Path, container_path: str) -> Path:

@@ -5,15 +5,17 @@ run:
   # publish_archive_to: /clusterfs/beem-core-data-nfs/pilates-outputs
   models:
     impacts: impacts
-    # sphere: sphere  # needs a sphere image and the sphere section below
+    # sphere: sphere  # needs the health rates file in the sphere section below
 infrastructure:
   # v0.2.5 reads the staged raw UrbanSim HDF5 for exposure.
   docker_images:
     beam: ghcr.io/lbnl-ucb-sti/beam:1.1.2
     impacts: ghcr.io/lbnl-ucb-sti/impacts:v0.2.5
+    sphere: ghcr.io/lbnl-ucb-sti/sphere:v0.1.0
   singularity_images:
     beam: docker://ghcr.io/lbnl-ucb-sti/beam:1.1.2
     impacts: docker://ghcr.io/lbnl-ucb-sti/impacts:v0.2.5
+    sphere: docker://ghcr.io/lbnl-ucb-sti/sphere:v0.1.0
 beam:
   config: scenarios/breathe/pilates--sfbay--2018-Baseline.conf
   scenario_folder: urbansim/atlas-2019

@@ -22,17 +22,40 @@ import yaml
 import zarr
 
 from pilates.config import ImpactsConfig, InfrastructureConfig
+from pilates.config.sphere import SphereConfig
 from pilates.generic.runner import GenericRunner
 from pilates.impacts import ImpactsPostsimRunner, ImpactsPresimRunner
 from pilates.impacts.settings_bridge import (
     BEAM_DATA_CONTAINER_DIR,
     WORKSPACE_CONTAINER_DIR,
 )
+from pilates.sphere import SphereRunner
 from pilates.workspace import Workspace
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = PROJECT_ROOT / "tests/fixtures/impacts_smoke"
+SPHERE_TRACT = "06001400100"
+# Outcome, rate source, geography, made-up rate, adults (or children), and SPHERE's
+# relative risk with its increment in ug/m3 for each pollutant.
+_ALL_CAUSE = {"PM25": (1.03, 5), "NO2": (1.04, 10), "BC": (1.02, 1)}
+_HEART = {"PM25": (1.07, 5), "NO2": (1.05, 10), "BC": (1.05, 1)}
+_LUNG = {"PM25": (1.06, 5), "NO2": (1.04, 10), "BC": (1.02, 1)}
+_CHILD_ASTHMA = {"NO2": (1.12, 10), "BC": (1.25, 1)}
+_CHILD_ONSET = {"PM25": (1.33, 5), "NO2": (1.05, 10), "BC": (1.11, 1)}
+_CHILD_INFECTION = {"NO2": (1.09, 10), "BC": (1.30, 1)}
+# fmt: off
+SPHERE_OUTCOMES = {
+    "run_01": ("All-cause mortality", "USALEEP", "tract", 0.01, True, _ALL_CAUSE),
+    "run_02": ("All-cause mortality", "IHME", "county", 0.02, True, _ALL_CAUSE),
+    "run_11s2": ("Current asthma prevalence (children)", "CHIS", "county", 0.03, False, _CHILD_ASTHMA),
+    "run_14s": ("Ischemic heart disease mortality", "CDC Wonder", "county", 0.04, True, _HEART),
+    "run_18": ("Lung cancer mortality", "IHME", "county", 0.05, True, _LUNG),
+    "run_22": ("Acute lower respiratory infection (children)", "HCAi", "county", 0.06, False, _CHILD_INFECTION),
+    "run_24": ("Asthma incidence (children)", "IHMEGBD", "state", 0.07, False, _CHILD_ONSET),
+    "run_25": ("Asthma incidence (adults)", "IHMEGBD", "state", 0.08, True, {"NO2": (1.10, 10)}),
+}
+# fmt: on
 
 
 @contextmanager
@@ -188,7 +211,7 @@ def stage_presim_rates(workspace, presim) -> None:
             )
 
 
-def check_downstream_outputs(workspace, presim, postsim) -> None:
+def check_downstream_outputs(workspace, presim, postsim, expected_h5: Path) -> None:
     def read_yaml(path):
         return yaml.safe_load(path.read_text())
 
@@ -290,7 +313,7 @@ def check_downstream_outputs(workspace, presim, postsim) -> None:
         FIXTURE / "inmap/isrm_sample.zarr",
         manifest["population_inputs"],
         resolve_source_path=workspace_path,
-        fixture_h5=FIXTURE / "population/model_data_2018.h5",
+        fixture_h5=expected_h5,
     )
 
 
@@ -444,6 +467,95 @@ def check_dispersion_outputs(
     )
 
 
+def prepare_sphere_inputs(population_h5: Path, rates: Path, tract: str) -> None:
+    """Give the fixture people what SPHERE needs, and write made-up health rates."""
+    for name in ("households", "blocks"):
+        # The fixtures number their blocks from 1. SPHERE needs census block IDs.
+        table = pd.read_hdf(population_h5, f"/2018/{name}")
+        table["block_id"] = f"{tract}1" + table["block_id"].astype(str).str.zfill(3)
+        table.to_hdf(population_h5, key=f"/2018/{name}")
+    people = pd.read_hdf(population_h5, "/2018/persons")
+    if "age" not in people:
+        # Made-up ages from 5 to 94, so some people are too young for mortality.
+        people["age"] = 5 + np.arange(len(people)) * 5 % 90
+        people["sex"] = 1 + np.arange(len(people)) % 2
+        people.to_hdf(population_h5, key="/2018/persons")
+    write_made_up_rates(rates, tract)
+
+
+def write_made_up_rates(path: Path, tract: str) -> None:
+    """One made-up rate per SPHERE outcome, the same at every age."""
+    ages = ["<1 year", "< 1", "12 to 23 months", "1 to 4", "2 to 4", "0 to 17"]
+    ages += [f"{age} to {age + 4}" for age in range(5, 95, 5)]
+    ages += [f"{age} to {age + 9}" for age in range(5, 85, 10)]
+    ages += ["85 plus", "85 to 99", "95 plus"]
+    geoids = {"tract": tract, "county": tract[:5], "state": tract[:2]}
+    pd.concat(
+        pd.DataFrame(
+            {
+                "geoid": geoids[level],
+                "geolevl": level,
+                "age_grp": ages,
+                "sex_grp": "Both",
+                "race_grp": "Total",
+                "otcm_nm": outcome,
+                "year": 2019,
+                "source": source,
+                "mx": rate,
+                "mx_lower": rate * 0.8,
+                "mx_upper": rate * 1.2,
+                "q_flag": 0,
+            }
+        )
+        for outcome, source, level, rate, _, _ in SPHERE_OUTCOMES.values()
+    ).to_csv(path, index=False)
+
+
+def check_sphere_outputs(
+    workspace: Path, output: Path, exposure: Path, *, has_reference: bool
+) -> None:
+    people = pd.read_parquet(exposure / "beam_population_distribution.parquet")
+    manifest = yaml.safe_load((output / "sphere_manifest.yaml").read_text())
+    if manifest["population"]["people_used"] != len(people):
+        raise RuntimeError("SPHERE did not use every IMPACTS resident.")
+    concentrations = (
+        pd.read_parquet(exposure / "beam_concentration_distribution.parquet")
+        .set_index("aermod_cell_id")
+        .rename(columns={"TotalPM25": "PM25"})
+    )
+    expected = {}
+    for run_id, (_, _, _, rate, adults, risks) in SPHERE_OUTCOMES.items():
+        cells = people.loc[people.age.ge(18) == adults, "aermod_cell_id"]
+        for pollutant, (risk, increment) in risks.items():
+            if len(cells):
+                x = concentrations.loc[cells, pollutant]
+                cases = rate * (1 - risk ** (-x / increment))
+                expected[run_id, pollutant] = cases.sum()
+    totals = pd.read_csv(output / "totals_all.csv").set_index(["run_id", "pollutant"])
+    cases = totals.loc[
+        totals.comparison.eq("counterfactual_vs_current"), "y_central_pt"
+    ]
+    if sorted(cases.index) != sorted(expected):
+        raise RuntimeError(f"SPHERE results cover {sorted(cases.index)}.")
+    np.testing.assert_allclose(
+        cases.loc[list(expected)],
+        list(expected.values()),
+        rtol=1e-6,
+        err_msg="SPHERE cases differ from the hand calculation.",
+    )
+    change = totals.loc[totals.comparison.eq("reference_vs_current"), "y_central_pt"]
+    if len(change) != (len(expected) if has_reference else 0):
+        raise RuntimeError("SPHERE must compare with the IMPACTS delta baseline.")
+    if has_reference and not change.loc[("run_02", "PM25")] > 0:
+        raise RuntimeError("Deaths must rise against the halved baseline.")
+    if list(workspace.rglob("sphere-rates.csv")):
+        raise RuntimeError("The restricted health rates were copied into the run.")
+    print(
+        f"Verified {len(expected)} SPHERE results for {len(people)} residents "
+        f"({people.age.lt(18).sum()} children)."
+    )
+
+
 def require_docker() -> str:
     docker = shutil.which("docker")
     if docker is None:
@@ -459,7 +571,9 @@ def require_docker() -> str:
     return docker
 
 
-def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
+def run_smoke(
+    root: Path, *, image: str, fleet: bool = True, sphere_image: str | None = None
+) -> None:
     docker = require_docker()
 
     def run_docker(*, image, volumes, command, working_dir, environment=None, **_):
@@ -539,7 +653,9 @@ def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
         return True
 
     settings = SimpleNamespace(
-        infrastructure=InfrastructureConfig(docker_images={"impacts": image}),
+        infrastructure=InfrastructureConfig(
+            docker_images={"impacts": image, "sphere": sphere_image or ""}
+        ),
         run=SimpleNamespace(
             region="sfbay",
             scenario="smoke",
@@ -552,6 +668,7 @@ def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
                 activity_demand=None,
                 vehicle_ownership=None,
                 impacts="impacts",
+                sphere="sphere" if sphere_image else None,
             ),
         ),
         shared=SimpleNamespace(
@@ -595,6 +712,9 @@ def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
                 },
             },
         ),
+        sphere=SphereConfig(baseline_outcomes_file=str(root / "sphere-rates.csv"))
+        if sphere_image
+        else None,
     )
     workspace = Workspace(settings, str(root), "run")
     beam_data = Path(workspace.get_beam_mutable_data_dir())
@@ -605,7 +725,13 @@ def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
         Path(workspace.full_path) / "impacts/beam-output/2018/population/urbansim.h5"
     )
     population_h5.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(FIXTURE / "population/model_data_2018.h5", population_h5)
+    expected_h5 = FIXTURE / "population/model_data_2018.h5"
+    shutil.copy2(expected_h5, population_h5)
+    if sphere_image:
+        rates = Path(settings.sphere.baseline_outcomes_file)
+        prepare_sphere_inputs(population_h5, rates, SPHERE_TRACT)
+        expected_h5 = root / "expected-population.h5"
+        shutil.copy2(population_h5, expected_h5)
     duckdb_dirs = [
         assignment.parent / "duckdb"
         for assignment in beam_region.rglob("*--sample--EM.parquet")
@@ -653,7 +779,24 @@ def run_smoke(root: Path, *, image: str, fleet: bool = True) -> None:
         raise RuntimeError("Expected emissions rows for Alameda County only.")
     if not sum(emissions[nox].to_pylist()) > 0:
         raise RuntimeError("Expected positive NOx emissions.")
-    check_downstream_outputs(workspace, presim, postsim)
+    check_downstream_outputs(workspace, presim, postsim, expected_h5)
+    if sphere_image:
+        exposure = postsim.output_dir / "exposure"
+        with patch.object(GenericRunner, "run_container", staticmethod(run_docker)):
+            sphere = SphereRunner("sphere_run", state).run(
+                {
+                    "concentrations": exposure
+                    / "beam_concentration_distribution.parquet",
+                    "population": exposure / "beam_population_distribution.parquet",
+                    "urbansim_h5": population_h5,
+                    "baseline_outcomes": rates,
+                    "reference_concentrations": None,
+                },
+                workspace,
+            )
+        check_sphere_outputs(
+            Path(workspace.full_path), sphere.output_dir, exposure, has_reference=False
+        )
 
 
 def main():
@@ -668,6 +811,9 @@ def main():
         action="store_true",
         help="Check fresh EMFAC rates and the archived BEAM replay without regenerating the fleet.",
     )
+    parser.add_argument(
+        "--sphere-image", help="Also run SPHERE from this image, with made-up rates."
+    )
     args = parser.parse_args()
     try:
         with smoke_run_directory("impacts-replay") as directory:
@@ -675,6 +821,7 @@ def main():
                 directory,
                 fleet=not args.replay_without_fleet,
                 image=args.image,
+                sphere_image=args.sphere_image,
             )
     except (OSError, RuntimeError) as exc:
         raise SystemExit(f"IMPACTS Docker smoke test failed: {exc}") from exc
