@@ -50,8 +50,10 @@ from pilates.workflows.artifact_keys import (
     FINAL_SKIMS_OMX,
     IMPACTS_ACTIVITIES_DIR,
     IMPACTS_DELTA_BASELINE,
+    IMPACTS_EXPOSURE_TABLE,
     IMPACTS_FLEET_DIR,
     IMPACTS_FLEET_MANIFEST,
+    IMPACTS_POPULATION_TABLE,
     LINKSTATS,
     LINKSTATS_WARMSTART,
     USIM_DATASTORE_BASE_H5,
@@ -90,6 +92,7 @@ from pilates.workflows.steps import (
     beam_run,
     impacts_presim,
     impacts_postsim,
+    sphere_run,
     urbansim_postprocess,
     urbansim_run,
 )
@@ -97,6 +100,7 @@ from pilates.workflows.steps.postprocessing import (
     postprocessing as postprocessing_step,
 )
 from pilates.workflows.steps.impacts import validate_impacts_exposure_population
+from pilates.workflows.steps.sphere import validate_sphere
 from pilates.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -1179,6 +1183,9 @@ def _run_supply_demand_loop(
         )
 
     impacts_enabled = bool(get_setting(settings, "run.models.impacts"))
+    sphere_enabled = impacts_enabled and bool(
+        get_setting(settings, "run.models.sphere")
+    )
     if impacts_enabled and state.iteration < total_iters:
         if get_traffic_assignment_model(settings) != "beam":
             raise ValueError("IMPACTS requires BEAM as the travel model.")
@@ -1188,6 +1195,8 @@ def _run_supply_demand_loop(
                 sim_state=sim_state,
                 year=resolve_forecast_year(state) or year,
             )
+        if active_recorder is None and sphere_enabled:
+            validate_sphere(settings)
         presim_result, _ = execute_step(
             scenario=scenario,
             definition=impacts_presim,
@@ -1256,7 +1265,7 @@ def _run_supply_demand_loop(
             )
 
         if impacts_enabled and it == total_iters - 1:
-            execute_step(
+            postsim_result, _ = execute_step(
                 scenario=scenario,
                 definition=impacts_postsim,
                 settings=settings,
@@ -1269,6 +1278,28 @@ def _run_supply_demand_loop(
                 sim_state=sim_state,
                 plan_recorder=active_recorder,
             )
+            if sphere_enabled:
+                exposure = {
+                    key: require_output(
+                        postsim_result.outputs, step_name=impacts_postsim.name, key=key
+                    )
+                    for key in (IMPACTS_EXPOSURE_TABLE, IMPACTS_POPULATION_TABLE)
+                }
+                execute_step(
+                    scenario=scenario,
+                    definition=sphere_run,
+                    settings=settings,
+                    state=state,
+                    workspace=workspace,
+                    stage="sphere_run",
+                    year=resolve_forecast_year(state) or year,
+                    iteration=it,
+                    phase="run",
+                    sim_state=replace(
+                        sim_state, extras={**sim_state.extras, **exposure}
+                    ),
+                    plan_recorder=active_recorder,
+                )
 
         if env is not None:
             env.maybe_on_outer_iteration_boundary(year=year, iteration=it)

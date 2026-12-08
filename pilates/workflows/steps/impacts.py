@@ -34,6 +34,7 @@ from pilates.workflows.artifact_keys import (
     IMPACTS_FLEET_DIR,
     IMPACTS_FLEET_MANIFEST,
     IMPACTS_PIPELINE_MANIFEST,
+    IMPACTS_POPULATION_TABLE,
     IMPACTS_POSTSIM_BRIDGE,
     IMPACTS_POSTPROCESS_MANIFEST,
     IMPACTS_POSTSIM_DIR,
@@ -126,6 +127,9 @@ def _postsim_paths(*, settings, state, workspace, **_):
     if settings.impacts.pipeline_postsim.exposure:
         paths[IMPACTS_EXPOSURE_TABLE] = (
             root / "exposure/beam_concentration_distribution.parquet"
+        )
+        paths[IMPACTS_POPULATION_TABLE] = (
+            root / "exposure/beam_population_distribution.parquet"
         )
     if settings.impacts.delta_baseline:
         paths[IMPACTS_DELTA_CONCENTRATIONS] = (

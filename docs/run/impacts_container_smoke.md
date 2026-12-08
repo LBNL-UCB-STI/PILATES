@@ -85,6 +85,12 @@ from an earlier live test. The test halves a copy of that file, checks that each
 delta equals current minus baseline, and compares the published archive with
 the run.
 
+To also run SPHERE in either test, pass
+`--sphere-image ghcr.io/lbnl-ucb-sti/sphere:v0.1.0`. The test uses made-up health rates
+and block IDs, checks every health outcome and pollutant against a hand calculation,
+and checks that the rates file was not copied into the run. The replay also gets
+made-up ages, so it covers the children's outcomes. The live test has only adults.
+
 R5 builds from one street network file. PILATES selects the first PBF by
 filename in the configured R5 directory and logs any VEX files it excludes
 from the launch copy. PILATES allows a VEX-only directory for BEAM-only runs

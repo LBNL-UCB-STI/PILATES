@@ -191,6 +191,7 @@ def test_native_step_definition_registry_is_complete_and_consist_resolvable(
         "beam_full_skim",
         "impacts_presim",
         "impacts_postsim",
+        "sphere_run",
         "postprocessing",
     }
     settings = _settings()
@@ -303,6 +304,7 @@ def test_native_step_definitions_classify_every_executable_input_contract() -> N
         "beam_full_skim": "adapter",
         "impacts_presim": "payload",
         "impacts_postsim": "payload",
+        "sphere_run": "payload",
         "activitysim_preprocess": "adapter",
         "activitysim_run": "adapter",
         "activitysim_postprocess": "adapter",

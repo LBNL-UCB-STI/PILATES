@@ -26,6 +26,7 @@ from .beam import (
     BeamLinkstatsAdmissionConfig,
     FullSkimsCreatorConfig,
 )
+from .sphere import SphereConfig
 from .impacts import (
     ImpactsConfig,
     ImpactsPipelinePostsimConfig,
@@ -72,6 +73,7 @@ __all__ = [
     "DockerConfig",
     "FullSkimsCreatorConfig",
     "ImpactsConfig",
+    "SphereConfig",
     "ImpactsPipelinePostsimConfig",
     "GeographyConfig",
     "HasRunSettings",

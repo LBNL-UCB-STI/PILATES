@@ -54,6 +54,7 @@ from .beam import (
     FullSkimsCreatorConfig,
 )
 from .impacts import ImpactsConfig
+from .sphere import SphereConfig
 from .runtime import (
     _FLAG_FIELD_NAMES,
     PilatesRuntime,
@@ -86,6 +87,10 @@ class ModelSelection(BaseModel):
     )
     impacts: Optional[str] = Field(
         None, description="Downstream impacts model (impacts, or null to disable)"
+    )
+    sphere: Optional[str] = Field(
+        None,
+        description="Health impact model run after IMPACTS (sphere, or null to disable)",
     )
 
 
@@ -577,6 +582,7 @@ class PilatesConfig(BaseModel):
     activitysim: Optional[ActivitySimConfig] = None
     beam: Optional[BeamConfig] = None
     impacts: Optional[ImpactsConfig] = None
+    sphere: Optional[SphereConfig] = None
     postprocessing: Optional[PostprocessingConfig] = None
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
 
@@ -640,6 +646,15 @@ class PilatesConfig(BaseModel):
                 raise ValueError(
                     "IMPACTS requires a BEAM simulation as the travel model."
                 )
+        if self.run.models.sphere and not self.run.models.impacts:
+            logger.warning("SPHERE is skipped because IMPACTS is disabled.")
+        elif self.run.models.sphere:
+            if not self.sphere:
+                raise ValueError("sphere model is enabled but sphere config is missing")
+            if not self.impacts.pipeline_postsim.exposure:
+                raise ValueError("SPHERE requires impacts.pipeline_postsim.exposure.")
+            if self.run.region != "sfbay":
+                raise ValueError("SPHERE health rates cover the sfbay region only.")
         self._sync_runtime_flags()
         return self
 
@@ -794,6 +809,8 @@ class PilatesConfig(BaseModel):
             enabled.append(self.run.models.travel)
         if self.run.models.impacts:
             enabled.append(self.run.models.impacts)
+            if self.run.models.sphere:
+                enabled.append(self.run.models.sphere)
         return enabled
 
     def get_initialization_signature(self) -> Dict[str, Any]:

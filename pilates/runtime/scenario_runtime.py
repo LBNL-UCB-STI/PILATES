@@ -176,6 +176,8 @@ def _enabled_schema_step_names(
 
     if "beam_run" in enabled and get_setting(settings, "run.models.impacts"):
         enabled.update(("impacts_presim", "impacts_postsim"))
+        if get_setting(settings, "run.models.sphere"):
+            enabled.add("sphere_run")
 
     if include_optional and bool(
         get_setting(settings, "postprocessing.enabled", default=False)

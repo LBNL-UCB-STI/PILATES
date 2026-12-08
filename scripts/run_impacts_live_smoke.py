@@ -36,6 +36,8 @@ from scripts.run_impacts_container_smoke import (
     check_dispersion_outputs,
     check_generated_fleet_files,
     check_inventory_totals,
+    check_sphere_outputs,
+    prepare_sphere_inputs,
     require_docker,
     run_logged_container,
     smoke_run_directory,
@@ -51,12 +53,17 @@ PRESIM_ACTIVITIES = Path(
     f"impacts/output/impacts_presim--sfbay--{RUN_LABEL}/activities"
 )
 SETTINGS_DIR = Path("impacts/output/settings") / RUN_LABEL
+SPHERE_TRACT = "06075011700"
 DELTA_POLLUTANTS = ["TotalPM25", "PrimaryPM25", "SecondaryPM25", "BC", "NO2"]
 logger = logging.getLogger(__name__)
 
 
 def run_live_smoke(
-    root: Path, *, impacts_image: str, delta_baseline: Path | None = None
+    root: Path,
+    *,
+    impacts_image: str,
+    delta_baseline: Path | None = None,
+    sphere_image: str | None = None,
 ) -> None:
     docker = require_docker()
     workspace = root / f"pilates-run--sfbay--{RUN_NAME}"
@@ -135,6 +142,15 @@ def run_live_smoke(
             },
         },
     )
+    expected_h5 = FIXTURE / "population/model_data_2018.h5"
+    if sphere_image is not None:
+        rates = root / "sphere-rates.csv"
+        prepare_sphere_inputs(population_source, rates, SPHERE_TRACT)
+        expected_h5 = root / "expected-population.h5"
+        shutil.copy2(population_source, expected_h5)
+        config["run"]["models"]["sphere"] = "sphere"
+        config["infrastructure"]["docker_images"]["sphere"] = sphere_image
+        config["sphere"] = {"baseline_outcomes_file": str(rates)}
     baseline = published = None
     if delta_baseline is not None:
         # Halve the reference so a repeated BEAM run still has nonzero, signed deltas.
@@ -210,7 +226,14 @@ def run_live_smoke(
     # Use real containers with networking disabled to verify the fixture is self-contained.
     with patch.object(GenericRunner, "run_container", staticmethod(run_docker)):
         run_pilates(settings=settings)
-    check_live_outputs(workspace, postsim_mounts, population_source)
+    check_live_outputs(workspace, postsim_mounts, population_source, expected_h5)
+    if sphere_image is not None:
+        check_sphere_outputs(
+            workspace,
+            workspace / f"sphere/output/{YEAR}/{RUN_NAME}",
+            workspace / f"impacts/output/impacts-postsim--sfbay--{RUN_LABEL}/exposure",
+            has_reference=baseline is not None,
+        )
     if baseline is not None:
         check_delta_outputs(workspace, postsim_mounts, baseline)
         check_published_archive(workspace, published / workspace.name)
@@ -280,6 +303,7 @@ def check_live_outputs(
     workspace: Path,
     postsim_mounts: dict[str, tuple[Path, str]],
     population_source: Path,
+    expected_h5: Path,
 ) -> None:
     def resolve_source_path(path: str) -> Path:
         mounted = postsim_mounts.get(path)
@@ -469,7 +493,7 @@ def check_live_outputs(
         FIXTURE / "inmap/isrm_sample.zarr",
         manifest["population_inputs"],
         resolve_source_path=resolve_source_path,
-        fixture_h5=FIXTURE / "population/model_data_2018.h5",
+        fixture_h5=expected_h5,
     )
     print(
         f"Verified {len(skims):,} live emissions records over {len(network):,} San Francisco road links."
@@ -589,6 +613,9 @@ def main() -> None:
         help="beam_concentration_distribution.parquet from an earlier live test. "
         "Also checks the delta comparison and automatic archive publication.",
     )
+    parser.add_argument(
+        "--sphere-image", help="Also run SPHERE from this image, with made-up rates."
+    )
     args = parser.parse_args()
     try:
         with smoke_run_directory("impacts-live-sf") as directory:
@@ -596,6 +623,7 @@ def main() -> None:
                 directory,
                 impacts_image=args.impacts_image,
                 delta_baseline=args.delta_baseline,
+                sphere_image=args.sphere_image,
             )
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"IMPACTS live Docker smoke test failed: {exc}") from exc

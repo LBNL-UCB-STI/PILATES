@@ -179,6 +179,16 @@ class Workspace:
             )
         return os.path.join(self.full_path, self.settings.impacts.local_output_folder)
 
+    def get_sphere_output_dir(self, year: int) -> str:
+        if self.settings.sphere is None:
+            raise RuntimeError("SPHERE config is required for SPHERE workspace paths.")
+        return os.path.join(
+            self.full_path,
+            self.settings.sphere.local_output_folder,
+            str(year),
+            self.settings.run.output_run_name,
+        )
+
     def _impacts_settings_dir(self, stage: str, year: int) -> str:
         if stage not in {"presim", "postsim"}:
             raise ValueError(f"Unknown IMPACTS stage: {stage!r}")
