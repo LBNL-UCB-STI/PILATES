@@ -1,0 +1,17 @@
+# Seattle Standalone Drive-Only Full-Skim Generation on HPC
+# Produces standalone auto (SOV + SOVTOLL) skims for merging with a baseline full-skim OMX.
+
+base: pilates-run--seattle--fullskim-FC07-0.yaml
+
+run:
+  output_run_name: 20250721--2018-Baseline--fullskim-drive
+
+beam:
+  full_skim:
+    router_type: r5
+    modes_to_build:
+      drive: true
+      walk: false
+      transit: false
+    generate_return_trips: false
+    bifurcate_tolls: true

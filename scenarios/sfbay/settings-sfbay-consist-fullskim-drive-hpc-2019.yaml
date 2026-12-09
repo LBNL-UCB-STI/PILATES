@@ -1,0 +1,18 @@
+# PILATES Configuration File (Inherited Format)
+# SFBay Standalone Drive-Only Full-Skim Generation on HPC (2019-2020)
+# Produces standalone auto (SOV + SOVTOLL) skims for merging with a baseline full-skim OMX.
+
+base: settings-sfbay-consist-fullskim-hpc-2019.yaml
+
+run:
+  output_run_name: consist-sfbay-fullskim-drive-2019
+
+beam:
+  full_skim:
+    router_type: r5
+    modes_to_build:
+      drive: true
+      walk: false
+      transit: false
+    generate_return_trips: false
+    bifurcate_tolls: true
