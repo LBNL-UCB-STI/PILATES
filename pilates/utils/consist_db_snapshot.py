@@ -442,7 +442,10 @@ def _publish_latest_snapshot(
             continue
         destination = latest_dir / name
         tmp = latest_dir / f".{name}.tmp-{os.getpid()}-{time.time_ns()}"
-        shutil.copy2(source, tmp)
+        try:
+            os.link(source, tmp)
+        except OSError:
+            shutil.copy2(source, tmp)
         os.replace(tmp, destination)
 
     stale_wal = latest_dir / wal_name
