@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Tuple
 
@@ -27,6 +28,12 @@ class SynergyConfig(BaseModel):
     data_input_dir: Path = Field(
         default_factory=lambda: resolve_data_dir(require_exists=False),
         description="Path to DEMOS input data (e.g. small_example containing small_example_tables.h5).",
+    )
+    demos_image: str = Field(
+        default_factory=lambda: os.environ.get(
+            "DEMOS_IMAGE", "zaneedell/demos:parquet-io"
+        ),
+        description="Docker image used to execute containerized DEMOS steps.",
     )
     demos_code_dir: Path = Field(
         default_factory=lambda: resolve_demos_code_dir(require_exists=False),

@@ -183,18 +183,20 @@ def resolve_data_dir(
             )
         return candidate
 
+    local_input = Path(__file__).parent / "data" / "input"
     for candidate in (
+        local_input,
         Path.home() / "git" / "DEMOS" / "data" / "small_example",
         Path.home() / "git" / "demos" / "data" / "small_example",
     ):
         if candidate.is_dir():
             return candidate.resolve()
 
-    fallback = (Path.home() / "git" / "DEMOS" / "data" / "small_example").resolve()
+    fallback = local_input.resolve()
     if require_exists and not fallback.is_dir():
         raise FileNotFoundError(
-            "DEMOS small_example data directory not found. Please clone NatLabRockies/DEMOS "
-            "or set the DEMOS_DATA_DIR environment variable."
+            "DEMOS small_example data directory not found. Download it into "
+            "pilates/synergy/data/input or set the DEMOS_DATA_DIR environment variable."
         )
     return fallback
 

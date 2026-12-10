@@ -20,10 +20,7 @@ from pilates.synergy.steps import (
     stage_parquet_from_popdelta,
     update_tenure_step,
 )
-from pilates.synergy.workarounds import (
-    check_synergy_dependencies,
-    demos_code_inputs,
-)
+from pilates.synergy.workarounds import check_synergy_dependencies
 
 # Guarded import of popdelta PopulationStore
 try:
@@ -91,7 +88,6 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
         "inputs": str(cfg.data_input_dir),
         "config": str(cfg.config_dir),
         "staged": str(cfg.staged_dir),
-        "code": str(cfg.demos_code_dir),
         "outputs": str(cfg.output_dir),
     }
     if DEFAULT_TENURE_CONTRACT_PATH.exists():
@@ -112,9 +108,7 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
 
     with tracker.scenario("demos_polaris_2010_2012") as sc:
         init_stage_dir = cfg.staged_dir / "pop_2010_raw"
-        init_digests = stage_parquet_from_popdelta(
-            store, "1_initial_commit", init_stage_dir
-        )
+        stage_parquet_from_popdelta(store, "1_initial_commit", init_stage_dir)
 
         print("\n--- 2010: polaris-tenure step (init) ---")
         # [Without Consist]
@@ -135,11 +129,9 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             },
             depends_on=tenure_depends,
             execution_options=ExecutionOptions(
-                input_binding="paths",
                 runtime_kwargs={"output_dir": cfg.output_dir / "tenure_2010"},
             ),
-            outputs=["persons", "households"],
-            config={"forecast_year": 2010, **init_digests},
+            config={"forecast_year": 2010},
             year=2010,
         )
         print(
@@ -154,7 +146,7 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
         for base_year, forecast_year in cfg.year_chain:
             print(f"\n--- {base_year} -> {forecast_year}: DEMOS (Parquet I/O) ---")
             staged_dir = cfg.staged_dir / f"pop_{base_year}"
-            in_digests = stage_parquet_from_popdelta(store, prev_delta, staged_dir)
+            stage_parquet_from_popdelta(store, prev_delta, staged_dir)
             config_name = f"demos_config_{forecast_year}.toml"
             out_year_dir = cfg.output_dir / f"year_{forecast_year}"
 
@@ -169,34 +161,38 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             #     "households": out_year_dir / "households.parquet",
             # }
             # commit_outputs_to_popdelta(store, f"year_{forecast_year}", sim_outputs)
-            sim_result = sc.exec(
+            sim_result = sc.run(
                 name=f"demos_simulate_{forecast_year}",
-                argv=[
-                    str(cfg.demos_python),
-                    "-u",
-                    str(cfg.demos_code_dir / "simulate.py"),
-                    "-cfg",
-                    str(cfg.config_dir / config_name),
-                ],
-                cwd=ws,
                 inputs={
                     **demos_inputs(cfg.config_dir, cfg.data_input_dir, config_name),
                     "persons": staged_dir / "persons.parquet",
                     "households": staged_dir / "households.parquet",
                 },
-                outputs={
+                output_paths={
                     "persons": out_year_dir / "persons.parquet",
                     "households": out_year_dir / "households.parquet",
                 },
-                identity_inputs=demos_code_inputs(cfg.demos_code_dir),
+                execution_options=ExecutionOptions(
+                    executor="container",
+                    input_binding="none",
+                    container={
+                        "image": cfg.demos_image,
+                        "command": ["-cfg", f"/workspace/config/{config_name}"],
+                        "working_dir": "/workspace",
+                        "volumes": {
+                            str(cfg.config_dir): "/workspace/config",
+                            str(cfg.data_input_dir): "/workspace/data/small_example",
+                            str(cfg.staged_dir): "/workspace/data/staged",
+                            str(cfg.output_dir): "/workspace/data/output",
+                        },
+                    },
+                ),
                 config={
                     "base_year": base_year,
                     "forecast_year": forecast_year,
                     "input_delta": prev_delta,
-                    **in_digests,
                 },
                 year=forecast_year,
-                check=True,
             )
             print(
                 _format_step_status(
@@ -226,12 +222,10 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
                 },
                 depends_on=tenure_depends,
                 execution_options=ExecutionOptions(
-                    input_binding="paths",
                     runtime_kwargs={
                         "output_dir": cfg.output_dir / f"tenure_{forecast_year}"
                     },
                 ),
-                outputs=["persons", "households"],
                 config={"forecast_year": forecast_year},
                 year=forecast_year,
             )

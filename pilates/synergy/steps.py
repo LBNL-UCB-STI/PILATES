@@ -8,7 +8,7 @@ from typing import Any, Dict, Literal, Optional
 
 import numpy as np
 import pandas as pd
-from consist import RunResult
+from consist import RunResult, define_step
 from consist.digest import digest_table
 
 from pilates.synergy.workarounds import (
@@ -224,6 +224,7 @@ def _write_tenure_outputs(
     return {"persons": out_persons, "households": out_households}
 
 
+@define_step(outputs=["persons", "households"])
 def init_tenure_step(
     persons: Path,
     households: Path,
@@ -247,6 +248,7 @@ def init_tenure_step(
     )
 
 
+@define_step(outputs=["persons", "households"])
 def update_tenure_step(
     persons: Path,
     households: Path,

@@ -116,25 +116,18 @@ export DEMOS_PYTHON=/path/to/custom/demos-env/bin/python
 
 ### 5. DEMOS Data Location
 
-The standard DEMOS `small_example` dataset (~46 MB) is bundled directly in the `NatLabRockies/DEMOS` repository at:
-```text
-DEMOS/data/small_example/
-├── small_example_tables.h5           # Base synthetic population tables (~46 MB)
-├── relmap_06197001.csv               # Relational adjustment mapping
-├── calibrated_models_coefficients/   # Model coefficients
-└── observed_calibration_values/      # County-level calibration data
+The standard DEMOS `small_example` dataset (~46 MB) is fetched directly from `NatLabRockies/DEMOS` into `pilates/synergy/data/input`:
+```bash
+mkdir -p pilates/synergy/data/input
+curl -fsSL https://github.com/NatLabRockies/DEMOS/archive/refs/heads/dev.tar.gz \
+  | tar -xz --strip-components=3 -C pilates/synergy/data/input DEMOS-dev/data/small_example
 ```
 
-PILATES Synergy automatically discovers this directory if `DEMOS` is cloned at `~/git/DEMOS` or `~/git/demos`.
+PILATES Synergy automatically discovers `pilates/synergy/data/input` (or `~/git/DEMOS/data/small_example` / `~/git/demos/data/small_example`).
 
-If you have downloaded or cloned DEMOS elsewhere, set `DEMOS_DATA_DIR`:
+If you have the dataset elsewhere, set `DEMOS_DATA_DIR`:
 ```bash
-export DEMOS_DATA_DIR=/path/to/DEMOS/data/small_example
-```
-
-You can also specify the DEMOS code location if not in `~/git/DEMOS/demos`:
-```bash
-export DEMOS_CODE_DIR=/path/to/DEMOS/demos
+export DEMOS_DATA_DIR=/path/to/small_example
 ```
 
 ---
