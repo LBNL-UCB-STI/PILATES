@@ -124,13 +124,13 @@ def test_atlas_step_alignment_can_be_disabled(tmp_path: Path) -> None:
     assert cfg.forecast_intervals()[-1] == ForecastInterval(2047, 2050)
 
 
-def test_fc07_scenario_yaml_loads_with_2051_and_six_intervals() -> None:
+def test_fc07_scenario_yaml_loads_with_2049_and_six_intervals() -> None:
     cfg = load_config(
         "scenarios/sfbay/settings-sfbay-consist-usim-atlas-2050-fc07.yaml"
     )
-    assert cfg.run.end_year == 2051
+    assert cfg.run.end_year == 2049
     assert len(cfg.forecast_intervals()) == 6
-    assert cfg.forecast_intervals()[-1] == ForecastInterval(2047, 2051)
+    assert cfg.forecast_intervals()[-1] == ForecastInterval(2047, 2049)
 
 
 def test_step_scope_immutability_and_beam_handoff_predicates(tmp_path: Path) -> None:
