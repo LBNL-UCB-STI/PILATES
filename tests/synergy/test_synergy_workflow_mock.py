@@ -87,6 +87,17 @@ def test_read_parquet_table(tmp_path: Path) -> None:
     assert list(loaded.columns) == ["person_id", "age"]
     assert len(loaded) == 2
 
+    hh_path = tmp_path / "households.parquet"
+    hh_df = pd.DataFrame(
+        {"income": [50000.0, 60000.0]},
+        index=pd.Index([10.0, 20.0], name="household_id"),
+    )
+    hh_df.to_parquet(hh_path)
+
+    loaded_hh = read_parquet_table(hh_path, id_col="household_id")
+    assert list(loaded_hh.columns) == ["household_id", "income"]
+    assert loaded_hh["household_id"].dtype == "int64"
+
 
 def test_demos_inputs(tmp_path: Path) -> None:
     cfg_dir = tmp_path / "cfg"

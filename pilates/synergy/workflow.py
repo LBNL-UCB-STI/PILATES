@@ -124,7 +124,8 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             name="polaris_tenure_2010",
             fn=init_tenure_step,
             inputs={
-                "persons": init_stage_dir / "persons.parquet",
+                "persons": init_stage_dir
+                / "persons.parquet",  # Let's just pass the PopDelta store rather than the individual parquet files
                 "households": init_stage_dir / "households.parquet",
             },
             depends_on=tenure_depends,

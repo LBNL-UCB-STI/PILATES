@@ -58,9 +58,13 @@ def read_demos_h5_table(h5_path: Path, key: str, id_col: str) -> pd.DataFrame:
 
 
 def read_parquet_table(parquet_path: Path, id_col: str) -> pd.DataFrame:
-    """Read a Parquet table, ensuring its primary key is a regular column."""
+    """Read a Parquet table, ensuring its primary key is a regular int64 column."""
     df = pd.read_parquet(parquet_path)
-    return df.reset_index(names=id_col) if id_col not in df.columns else df
+    if id_col not in df.columns:
+        df = df.reset_index(names=id_col)
+    if df[id_col].dtype != np.int64:
+        df[id_col] = df[id_col].astype(np.int64)
+    return df
 
 
 # [Without Consist] demos_inputs() is unnecessary; nothing tracks calibration CSVs/TOMLs.
