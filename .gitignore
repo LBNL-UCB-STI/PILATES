@@ -133,3 +133,4 @@ tests/tmp/
 pilates/generated/
 pilates/database/*.duckdb
 pilates/database/zarr_stores/
+synergy_workspace/

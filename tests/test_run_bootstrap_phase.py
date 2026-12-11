@@ -1011,7 +1011,6 @@ def test_prepare_run_context_resolves_storage_tracker_and_state_paths(
 
     class StateStub:
         def __init__(self):
-
             self.file_loc = None
             self.mirror_file_loc = None
 
@@ -1101,7 +1100,6 @@ def test_main_logs_restart_instructions_on_failure(tmp_path, monkeypatch, caplog
 
     class StateStub:
         def __init__(self):
-
             self.file_loc = None
             self.mirror_file_loc = None
 
@@ -1202,7 +1200,6 @@ def test_main_enables_external_paths_for_archive_to_local_tracker_topology(
 
     class StateStub:
         def __init__(self):
-
             self.file_loc = None
             self.mirror_file_loc = None
 

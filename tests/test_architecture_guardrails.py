@@ -35,6 +35,15 @@ DELETED_RESTART_AND_AUDIT_SYMBOLS = {
     "urbansim_datastore_selection_rules",
 }
 ZERO_GETATTR_MODULES = (Path("pilates/workflows/sim_state.py"),)
+FORBIDDEN_SYNERGY_IMPORT_PREFIXES = (
+    "pilates.beam",
+    "pilates.activitysim",
+    "pilates.impacts",
+    "pilates.workflows.orchestrator",
+    "pilates.workflows.sim_state",
+    "pilates.workflows.steps.beam",
+    "pilates.workflows.steps.activitysim",
+)
 
 
 def _production_python_files() -> Iterable[Path]:
@@ -297,4 +306,61 @@ def test_zero_getattr_modules_stay_free_of_getattr_and_setattr() -> None:
     assert not violations, (
         "Typed workflow modules must use narrow protocols instead of getattr/setattr. "
         f"Violations: {violations}"
+    )
+
+
+def test_synergy_subpackage_isolation_guardrail() -> None:
+    synergy_dir = PILATES_ROOT / "synergy"
+    if not synergy_dir.exists():
+        return
+
+    violations: list[str] = []
+    for path in sorted(synergy_dir.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        rel = _relative(path)
+        tree = _parse(path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if any(
+                    node.module.startswith(p) for p in FORBIDDEN_SYNERGY_IMPORT_PREFIXES
+                ):
+                    violations.append(
+                        f"{rel}:{node.lineno} imports forbidden '{node.module}'"
+                    )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if any(
+                        alias.name.startswith(p)
+                        for p in FORBIDDEN_SYNERGY_IMPORT_PREFIXES
+                    ):
+                        violations.append(
+                            f"{rel}:{node.lineno} imports forbidden '{alias.name}'"
+                        )
+
+    assert not violations, (
+        f"pilates.synergy must not import forbidden orchestration modules: {violations}"
+    )
+
+
+def test_synergy_subpackage_zero_getattr_and_setattr() -> None:
+    synergy_dir = PILATES_ROOT / "synergy"
+    if not synergy_dir.exists():
+        return
+
+    violations: list[str] = []
+    for path in sorted(synergy_dir.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        rel = _relative(path)
+        tree = _parse(path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _call_name(node) in {
+                "getattr",
+                "setattr",
+            }:
+                violations.append(f"{rel}:{node.lineno}:{_call_name(node)}")
+
+    assert not violations, (
+        f"pilates.synergy must not use getattr or setattr: {violations}"
     )
