@@ -132,7 +132,7 @@ def test_stage_parquet_from_popdelta(tmp_path: Path) -> None:
     assert (dest_dir / "households.parquet").is_file()
     assert "input_persons_digest" in digests
     assert "input_households_digest" in digests
-    assert digests["input_persons_digest"].startswith("ctd1:")
+    assert digests["input_persons_digest"].startswith("ctd2:")
 
 
 def test_commit_run_outputs_new(tmp_path: Path) -> None:

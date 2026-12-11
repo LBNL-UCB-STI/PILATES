@@ -240,7 +240,7 @@ def verify_manifest_digests(
     hh_digest: str,
     label: str,
 ) -> None:
-    """Validate on-disk manifest digests against newly calculated ctd1 digests.
+    """Validate on-disk manifest digests against newly calculated ctd2 digests.
 
     Raises:
         ValueError: If the on-disk delta digests do not match current inputs.

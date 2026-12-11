@@ -55,7 +55,7 @@ dependencies:
     - pyhocon==0.3.61
 
     # Provenance tracking
-    - consist[ingest,ibis,git]==0.5.2
+    - consist[ingest,ibis,git]==0.5.3
     - ruff>=0.15.5
 
     # Local packages (install consist library in editable mode)

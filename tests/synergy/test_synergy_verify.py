@@ -75,8 +75,8 @@ def test_spine_integrity_detects_mismatch(tmp_path: Path) -> None:
         json.dumps(
             {
                 "metadata": {
-                    "persons_digest": "ctd1:sha256:different_hash",
-                    "households_digest": "ctd1:sha256:different_hh",
+                    "persons_digest": "ctd2:sha256:different_hash",
+                    "households_digest": "ctd2:sha256:different_hh",
                 }
             }
         )

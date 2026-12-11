@@ -1,7 +1,7 @@
 """Verification and showcase suite for PILATES Synergy (DEMOS + polaris-tenure).
 
 Performs 7-section verification of the popdelta ledger and Consist provenance:
-1. 3-way round trip per step: raw Parquet == checkout == manifest ctd1 digests.
+1. 3-way round trip per step: raw Parquet == checkout == manifest ctd2 digests.
 2. Historical time travel: non-HEAD replay (year_2011) vs current_state.
 3. Storage efficiency benchmark for the 2-year chain.
 4. Column-projected vs full checkout latency.
@@ -81,9 +81,9 @@ def verify_roundtrip(
     steps: Tuple[str, ...],
     failures: List[str],
 ) -> Dict[str, Dict[str, str]]:
-    """Recomputes ctd1 digests from raw Parquet AND from play_commits(), vs manifest."""
+    """Recomputes ctd2 digests from raw Parquet AND from play_commits(), vs manifest."""
     print(
-        "\n=== 1. 3-way round trip per step: raw Parquet == checkout == manifest ctd1 ==="
+        "\n=== 1. 3-way round trip per step: raw Parquet == checkout == manifest ctd2 ==="
     )
     all_digests: Dict[str, Dict[str, str]] = {}
     deltas_path = (
@@ -121,13 +121,13 @@ def verify_roundtrip(
         ):
             raw_df = read_parquet_table(raw_path, id_col=id_col)
             played_df = played.table(table)
-            d_raw = digest_table(raw_df, key=[id_col])
-            d_play = digest_table(played_df, key=[id_col])
+            d_raw = digest_table(raw_df, profile="ctd2")
+            d_play = digest_table(played_df, profile="ctd2")
             d_manifest = str(meta.get(f"{table}_digest", "<missing>"))
 
             if logical_name.startswith("tenure_"):
                 cols = [c for c in raw_df.columns if c in played_df.columns]
-                d_play_cols = digest_table(played_df[cols], key=[id_col])
+                d_play_cols = digest_table(played_df[cols], profile="ctd2")
                 ok = (d_raw == d_play_cols) and (d_play == d_manifest)
             else:
                 ok = d_raw == d_play == d_manifest
@@ -159,17 +159,16 @@ def time_travel(
         return
 
     head = store.read()
-    d_head = digest_table(head.table("persons"), key=["person_id"])
-    d_head_hh = digest_table(head.table("households"), key=["household_id"])
+    d_head = digest_table(head.table("persons"), profile="ctd2")
+    d_head_hh = digest_table(head.table("households"), profile="ctd2")
     replay_2011 = store.play_commits(upto="year_2011")
-    d_2011 = digest_table(replay_2011.table("persons"), key=["person_id"])
+    d_2011 = digest_table(replay_2011.table("persons"), profile="ctd2")
     replay_end = store.play_commits(upto="tenure_2012")
-    d_end = digest_table(replay_end.table("persons"), key=["person_id"])
+    d_end = digest_table(replay_end.table("persons"), profile="ctd2")
 
     if (
         d_end != d_head
-        or digest_table(replay_end.table("households"), key=["household_id"])
-        != d_head_hh
+        or digest_table(replay_end.table("households"), profile="ctd2") != d_head_hh
     ):
         failures.append(
             "time travel: play_commits(upto=tenure_2012) != current_state (HEAD)"
@@ -352,10 +351,10 @@ def handoff_contract(
 
         print(f"  {logical_name}:")
         print(f"    Store / Commit:    popdelta_store @ {delta}")
-        print(f"    Persons (ctd1):    {digests.get('persons', '?')}")
-        print(f"    Households (ctd1): {digests.get('households', '?')}")
+        print(f"    Persons (ctd2):    {digests.get('persons', '?')}")
+        print(f"    Households (ctd2): {digests.get('households', '?')}")
         print(f"    Producer Run:      {prov['run_id']} ({prov['executor']})")
-    print("  Profile Version:   ctd1:sha256")
+    print("  Profile Version:   ctd2:sha256")
 
 
 def spine_integrity(
@@ -393,10 +392,10 @@ def spine_integrity(
             )
 
         staged_p = digest_table(
-            read_parquet_table(p_pq, id_col="person_id"), key=["person_id"]
+            read_parquet_table(p_pq, id_col="person_id"), profile="ctd2"
         )
         staged_hh = digest_table(
-            read_parquet_table(hh_pq, id_col="household_id"), key=["household_id"]
+            read_parquet_table(hh_pq, id_col="household_id"), profile="ctd2"
         )
 
         ok = (staged_p == meta.get("persons_digest")) and (

@@ -8,8 +8,10 @@ from typing import Any, Dict, Literal, Optional
 
 import numpy as np
 import pandas as pd
-from consist import RunResult, define_step
+from consist import ExecutionOptions, RunResult, define_step
 from consist.digest import digest_table
+
+from pilates.synergy.config import SynergyConfig
 
 from pilates.synergy.workarounds import (
     EMPTY_VEHICLES,
@@ -84,6 +86,25 @@ def demos_inputs(
     return inputs
 
 
+def demos_container_options(cfg: SynergyConfig, config_name: str) -> ExecutionOptions:
+    """Build Consist container ExecutionOptions for a DEMOS simulation step."""
+    return ExecutionOptions(
+        executor="container",
+        input_binding="none",
+        container={
+            "image": cfg.demos_image,
+            "command": ["-cfg", f"/workspace/config/{config_name}"],
+            "working_dir": "/workspace",
+            "volumes": {
+                str(cfg.config_dir): "/workspace/config",
+                str(cfg.data_input_dir): "/workspace/data/small_example",
+                str(cfg.staged_dir): "/workspace/data/staged",
+                str(cfg.output_dir): "/workspace/data/output",
+            },
+        },
+    )
+
+
 # [Without Consist] Returns None (no input_*_digest dict needed for cache keys).
 def stage_parquet_from_popdelta(
     store: Any, prev_delta: str, dest_dir: Path
@@ -96,13 +117,13 @@ def stage_parquet_from_popdelta(
     persons_df.to_parquet(dest_dir / "persons.parquet", index=False)
     households_df.to_parquet(dest_dir / "households.parquet", index=False)
     return {
-        "input_persons_digest": digest_table(persons_df, key=["person_id"]),
-        "input_households_digest": digest_table(households_df, key=["household_id"]),
+        "input_persons_digest": digest_table(persons_df, profile="ctd2"),
+        "input_households_digest": digest_table(households_df, profile="ctd2"),
     }
 
 
 # [Without Consist] Just checks `if (popdelta_dir / "store.json").is_file(): return`
-# with no ctd1 digest verification against small_example_tables.h5.
+# with no ctd2 digest verification against small_example_tables.h5.
 def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
     """Genesis commit: creates or verifies the 2010 base popdelta store."""
     if not base_tables_path.is_file():
@@ -117,8 +138,8 @@ def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
     hh_2010 = read_demos_h5_table(
         base_tables_path, key="households", id_col="household_id"
     )
-    p_digest = digest_table(p_2010, key=["person_id"])
-    hh_digest = digest_table(hh_2010, key=["household_id"])
+    p_digest = digest_table(p_2010, profile="ctd2")
+    hh_digest = digest_table(hh_2010, profile="ctd2")
 
     if popdelta_dir.is_dir() and (popdelta_dir / "store.json").is_file():
         init_manifest = popdelta_dir / "deltas" / "1_initial_commit" / "manifest.json"
@@ -136,30 +157,13 @@ def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
     init_manifest.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
 
 
-# [Without Consist] Takes `outputs: dict[str, Path]` instead of `RunResult`, and without
-# `digest_table` / `consist_run_id` it becomes a blind "skip if exists, else commit":
-#
-# def commit_outputs_to_popdelta(store, delta_name, outputs, column_action=None) -> str:
-#     if delta_name_for(store, delta_name):
-#         return delta_name  # cannot detect if outputs diverged from existing delta
-#     persons = read_parquet_table(outputs["persons"], id_col="person_id")
-#     households = read_parquet_table(outputs["households"], id_col="household_id")
-#     store.create_delta(delta_name)
-#     if column_action is not None:
-#         store.add_to_current_delta("persons", columns={column_action: persons})
-#         store.add_to_current_delta("households", columns={column_action: households})
-#     else:
-#         store.add_to_current_delta("persons", table_data=persons)
-#         store.add_to_current_delta("households", table_data=households)
-#     store.commit_current_delta()
-#     return delta_name
 def commit_run_outputs(
     store: Any,
     delta_name: str,
     run_result: RunResult,
     column_action: Optional[Literal["add", "replace"]] = None,
 ) -> str:
-    """Validate ctd1 digests against an existing delta or commit Consist run outputs."""
+    """Validate ctd2 digests against an existing delta or commit Consist run outputs."""
     persons_path = Path(run_result.outputs["persons"].path)
     households_path = Path(run_result.outputs["households"].path)
 
@@ -171,11 +175,11 @@ def commit_run_outputs(
     if matched:
         if column_action is not None:
             played = store.play_commits(upto=delta_name)
-            p_digest = digest_table(played.table("persons"), key=["person_id"])
-            hh_digest = digest_table(played.table("households"), key=["household_id"])
+            p_digest = digest_table(played.table("persons"), profile="ctd2")
+            hh_digest = digest_table(played.table("households"), profile="ctd2")
         else:
-            p_digest = digest_table(persons, key=["person_id"])
-            hh_digest = digest_table(households, key=["household_id"])
+            p_digest = digest_table(persons, profile="ctd2")
+            hh_digest = digest_table(households, profile="ctd2")
 
         deltas_path = (
             store.deltas_path
@@ -198,8 +202,8 @@ def commit_run_outputs(
         store.add_to_current_delta("households", table_data=households)
     committed_pop = store.commit_current_delta()
 
-    p_digest = digest_table(committed_pop.table("persons"), key=["person_id"])
-    hh_digest = digest_table(committed_pop.table("households"), key=["household_id"])
+    p_digest = digest_table(committed_pop.table("persons"), profile="ctd2")
+    hh_digest = digest_table(committed_pop.table("households"), profile="ctd2")
     manifest_file = delta_path / "manifest.json"
     manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
     manifest_data.setdefault("metadata", {}).update(

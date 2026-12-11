@@ -41,7 +41,7 @@ It realizes Subtask 1.2 (*"PILATES Workflow Orchestration using Synergy Schema a
 ### 1. Prerequisites
 
 You will need:
-- A working **PILATES** environment with Python 3.11 or 3.12 and `consist >= 0.5.2`.
+- A working **PILATES** environment with Python 3.11 or 3.12 and `consist >= 0.5.3`.
 - A dedicated **DEMOS** Python environment (`demos-env`).
 - Clones of the required sibling repositories.
 
@@ -186,12 +186,12 @@ python -m pilates.synergy.verify --workspace /path/to/my_workspace
 
 ### Verification Sections
 
-1. **3-Way Round Trip**: Validates that raw Parquet files, `popdelta.play_commits()` checkouts, and on-disk `manifest.json` `ctd1` table digests match exactly for all five simulation stages (`tenure_2010`, `year_2011`, `tenure_2011`, `year_2012`, `tenure_2012`).
+1. **3-Way Round Trip**: Validates that raw Parquet files, `popdelta.play_commits()` checkouts, and on-disk `manifest.json` `ctd2` table digests match exactly for all five simulation stages (`tenure_2010`, `year_2011`, `tenure_2011`, `year_2012`, `tenure_2012`).
 2. **Historical Time Travel**: Reconstructs the non-HEAD state `year_2011` directly from deltas and verifies that it differs from HEAD (`tenure_2012`) while matching historical digests.
 3. **Storage Efficiency**: Reports on-disk sizes for raw Parquet step outputs versus the compressed `popdelta` ledger.
 4. **Columnar Projection Latency**: Measures the speedup of loading a subset of columns versus full table checkout.
 5. **DuckDB SQL & LinkML Translation**: Runs direct analytical SQL queries over Parquet tables in DuckDB and benchmarks `synergy-schema` projection latency.
-6. **Population Handoff Contract**: Displays the verified `ctd1` digests and producing Consist run IDs for each step.
+6. **Population Handoff Contract**: Displays the verified `ctd2` digests and producing Consist run IDs for each step.
 7. **Consist Ledger Spine Integrity**: Verifies that every staged input directory matches the popdelta ledger state it was checked out from, and validates the complete provenance graph.
 
 ---
@@ -203,7 +203,7 @@ PILATES Synergy includes automated divergence protection via `verify_manifest_di
 If simulation outputs change when re-running into an existing output directory without specifying a fresh output directory (or clearing previous run outputs), the pipeline raises:
 ```text
 ValueError: Ledger divergence detected for '<step_name>'!
-  persons: stored ctd1:sha256:... != current ctd1:sha256:...
+  persons: stored ctd2:sha256:... != current ctd2:sha256:...
 Simulation output changed without a fresh output directory or new delta name.
 ```
 This protects your experiments from silently overwriting or misattributing historical provenance.

@@ -14,6 +14,7 @@ from pilates.synergy.steps import (
     DEFAULT_TENURE_CONTRACT_PATH,
     DEFAULT_TENURE_SCHEMA_PATH,
     commit_run_outputs,
+    demos_container_options,
     demos_inputs,
     ensure_genesis_store,
     init_tenure_step,
@@ -111,21 +112,12 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
         stage_parquet_from_popdelta(store, "1_initial_commit", init_stage_dir)
 
         print("\n--- 2010: polaris-tenure step (init) ---")
-        # [Without Consist]
-        # init_outputs = init_tenure_step(
-        #     persons=init_stage_dir / "persons.parquet",
-        #     households=init_stage_dir / "households.parquet",
-        #     forecast_year=2010,
-        #     output_dir=cfg.output_dir / "tenure_2010",
-        # )
-        # prev_delta = commit_outputs_to_popdelta(store, "tenure_2010", init_outputs, column_action="add")
         t0 = time.perf_counter()
         init_result = sc.run(
             name="polaris_tenure_2010",
             fn=init_tenure_step,
             inputs={
-                "persons": init_stage_dir
-                / "persons.parquet",  # Let's just pass the PopDelta store rather than the individual parquet files
+                "persons": init_stage_dir / "persons.parquet",
                 "households": init_stage_dir / "households.parquet",
             },
             depends_on=tenure_depends,
@@ -152,16 +144,6 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             out_year_dir = cfg.output_dir / f"year_{forecast_year}"
 
             t0 = time.perf_counter()
-            # [Without Consist]
-            # subprocess.run(
-            #     [str(cfg.demos_python), "-u", str(cfg.demos_code_dir / "simulate.py"), "-cfg", str(cfg.config_dir / config_name)],
-            #     cwd=ws, check=True,
-            # )
-            # sim_outputs = {
-            #     "persons": out_year_dir / "persons.parquet",
-            #     "households": out_year_dir / "households.parquet",
-            # }
-            # commit_outputs_to_popdelta(store, f"year_{forecast_year}", sim_outputs)
             sim_result = sc.run(
                 name=f"demos_simulate_{forecast_year}",
                 inputs={
@@ -173,21 +155,7 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
                     "persons": out_year_dir / "persons.parquet",
                     "households": out_year_dir / "households.parquet",
                 },
-                execution_options=ExecutionOptions(
-                    executor="container",
-                    input_binding="none",
-                    container={
-                        "image": cfg.demos_image,
-                        "command": ["-cfg", f"/workspace/config/{config_name}"],
-                        "working_dir": "/workspace",
-                        "volumes": {
-                            str(cfg.config_dir): "/workspace/config",
-                            str(cfg.data_input_dir): "/workspace/data/small_example",
-                            str(cfg.staged_dir): "/workspace/data/staged",
-                            str(cfg.output_dir): "/workspace/data/output",
-                        },
-                    },
-                ),
+                execution_options=demos_container_options(cfg, config_name),
                 config={
                     "base_year": base_year,
                     "forecast_year": forecast_year,
@@ -205,14 +173,6 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             commit_run_outputs(store, f"year_{forecast_year}", sim_result)
 
             print(f"\n--- {forecast_year}: polaris-tenure step (update) ---")
-            # [Without Consist]
-            # tenure_outputs = update_tenure_step(
-            #     persons=sim_outputs["persons"],
-            #     households=sim_outputs["households"],
-            #     forecast_year=forecast_year,
-            #     output_dir=cfg.output_dir / f"tenure_{forecast_year}",
-            # )
-            # prev_delta = commit_outputs_to_popdelta(store, f"tenure_{forecast_year}", tenure_outputs, column_action="replace")
             t1 = time.perf_counter()
             tenure_result = sc.run(
                 name=f"polaris_tenure_{forecast_year}",
