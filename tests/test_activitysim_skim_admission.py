@@ -771,3 +771,34 @@ def test_activitysim_skim_admission_fast_tracker_with_per_output_full_hashing(
         )
     assert report is not None
     assert report.outcome == "verified"
+
+
+def test_stage_initial_skims_from_admission_copies_file_and_sidecar(
+    tmp_path: Path,
+) -> None:
+    from pilates.utils.admission_helpers import stage_initial_skims_from_admission
+
+    source_skims = tmp_path / "shared" / "sfbay-base-skims.omx"
+    source_skims.parent.mkdir(parents=True, exist_ok=True)
+    source_skims.write_bytes(b"omx-bytes")
+    digest = "sha256:file:" + ("a" * 64)
+    sidecar = Path(f"{source_skims}.provenance.json")
+    sidecar.write_text(f'{{"identity": "{digest}"}}\n', encoding="utf-8")
+
+    policy = AdmissionPolicyConfig(
+        mode="strict",
+        expectation=DeclaredDigestExpectation(
+            identity=digest,
+            source_uri=str(source_skims),
+        ),
+    )
+    settings = _make_settings(initial_skims_policy=policy)
+    dest_skims = tmp_path / "workspace" / "beam" / "input" / "sfbay" / "skims.omx"
+
+    staged_source = stage_initial_skims_from_admission(settings, dest_skims)
+    assert staged_source == source_skims
+    assert dest_skims.read_bytes() == b"omx-bytes"
+    assert (
+        Path(f"{dest_skims}.provenance.json").read_text(encoding="utf-8")
+        == f'{{"identity": "{digest}"}}\n'
+    )

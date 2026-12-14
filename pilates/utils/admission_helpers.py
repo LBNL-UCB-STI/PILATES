@@ -133,7 +133,7 @@ def stage_initial_skims_from_admission(
     source URI is configured (or if it is missing and ``require_existing_source``
     is ``False``).
     """
-    from pilates.utils.config_helpers import get_setting
+    from pilates.utils.settings_helper import get as get_setting
 
     raw_source_uri = get_setting(
         settings,
