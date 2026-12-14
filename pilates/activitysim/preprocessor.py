@@ -2147,53 +2147,31 @@ class ActivitysimPreprocessor(GenericPreprocessor):
                     ActivitySimInputAdmissionError,
                     has_initial_skims_admission_policy,
                 )
-                from pilates.config.admission import (
-                    DeclaredDigestExpectation,
-                    PriorRunExpectation,
+                from pilates.utils.admission_helpers import (
+                    stage_initial_skims_from_admission,
                 )
-                from pilates.utils.admission_helpers import resolve_local_source_uri
 
                 staged_from_admission = False
                 if has_initial_skims_admission_policy(settings):
-                    policy = settings.activitysim.admission.initial_skims
-                    raw_source_uri: Optional[str] = None
-                    if policy is not None:
-                        expectation = policy.expectation
-                        if isinstance(expectation, DeclaredDigestExpectation):
-                            raw_source_uri = expectation.source_uri
-                        elif (
-                            isinstance(expectation, PriorRunExpectation)
-                            and expectation.expected_bytes_path is not None
-                        ):
-                            raw_source_uri = str(expectation.expected_bytes_path)
-                    cand_path_obj = resolve_local_source_uri(raw_source_uri)
-                    if cand_path_obj is not None and cand_path_obj.is_file():
-                        dest_dir = os.path.dirname(
-                            path_to_beam_skims_in_current_run_workspace
-                        )
-                        os.makedirs(dest_dir, exist_ok=True)
-                        shutil.copy2(
-                            cand_path_obj, path_to_beam_skims_in_current_run_workspace
-                        )
-                        sidecar_src = Path(f"{cand_path_obj}.provenance.json")
-                        sidecar_dst = Path(
-                            f"{path_to_beam_skims_in_current_run_workspace}.provenance.json"
-                        )
-                        if sidecar_src.is_file() and not sidecar_dst.exists():
-                            shutil.copy2(sidecar_src, sidecar_dst)
+                    staged_source = stage_initial_skims_from_admission(
+                        settings, path_to_beam_skims_in_current_run_workspace
+                    )
+                    if staged_source is not None:
                         logger.info(
                             "[ActivitysimPreprocessor] Staged initial skims from admission source_uri: %s -> %s",
-                            cand_path_obj,
+                            staged_source,
                             path_to_beam_skims_in_current_run_workspace,
                         )
                         staged_from_admission = True
-                    elif policy is not None and policy.mode == "strict":
-                        raise ActivitySimInputAdmissionError(
-                            "ActivitySim initial skims admission policy is strict, "
-                            "but no staged skims exist in workspace and silent fallback "
-                            "to production skims is prohibited: "
-                            f"{path_to_beam_skims_in_current_run_workspace}"
-                        )
+                    else:
+                        policy = settings.activitysim.admission.initial_skims
+                        if policy is not None and policy.mode == "strict":
+                            raise ActivitySimInputAdmissionError(
+                                "ActivitySim initial skims admission policy is strict, "
+                                "but no staged skims exist in workspace and silent fallback "
+                                "to production skims is prohibited: "
+                                f"{path_to_beam_skims_in_current_run_workspace}"
+                            )
                 if not staged_from_admission:
                     logger.info(
                         "[ActivitysimPreprocessor] BEAM skims not found in current workspace. Copying from production."

@@ -14,7 +14,7 @@ from pilates.beam import beam_input_staging
 from pilates.beam.outputs import BeamPreprocessOutputs
 from pilates.generic.preprocessor import GenericPreprocessor
 from pilates.generic.records import RecordStore, FileRecord
-from pilates.utils.admission_helpers import resolve_local_source_uri
+from pilates.utils.admission_helpers import stage_initial_skims_from_admission
 from pilates.utils.beam import get_beam_omx_skims_name
 from pilates.utils.coupler_helpers import artifact_to_path
 from pilates.utils.consist_runtime import artifact_fingerprint
@@ -315,35 +315,15 @@ def ensure_beam_mutable_workspace(
             pass
 
     if not os.path.exists(dest_skims):
-        raw_source_uri = get_setting(
-            settings,
-            "activitysim.admission.initial_skims.expectation.source_uri",
+        staged_source = stage_initial_skims_from_admission(
+            settings, dest_skims, require_existing_source=True
         )
-        cand_path_obj = resolve_local_source_uri(
-            str(raw_source_uri) if raw_source_uri else None
-        )
-        if cand_path_obj is not None:
-            cand_path = str(cand_path_obj)
-            if not os.path.exists(cand_path):
-                raise FileNotFoundError(
-                    f"Configured initial_skims source_uri does not exist: {cand_path}"
-                )
+        if staged_source is not None:
             logger.info(
                 "[BEAM Preprocessor] Staging initial skims from %s -> %s",
-                cand_path,
+                staged_source,
                 dest_skims,
             )
-            os.makedirs(os.path.dirname(dest_skims), exist_ok=True)
-            shutil.copy2(cand_path, dest_skims)
-            sidecar_src = f"{cand_path}.provenance.json"
-            sidecar_dst = f"{dest_skims}.provenance.json"
-            if os.path.islink(sidecar_dst) and not os.path.exists(sidecar_dst):
-                try:
-                    os.unlink(sidecar_dst)
-                except OSError:
-                    pass
-            if os.path.exists(sidecar_src) and not os.path.exists(sidecar_dst):
-                shutil.copy2(sidecar_src, sidecar_dst)
 
     if (
         workspace is not None

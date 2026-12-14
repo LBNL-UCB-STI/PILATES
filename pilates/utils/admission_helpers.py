@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Mapping, Protocol, runtime_checkable
 from urllib.parse import unquote, urlparse
@@ -120,6 +121,62 @@ def parse_expected_file_digest(raw: str) -> consist.Digest:
     return digest
 
 
+def stage_initial_skims_from_admission(
+    settings: Any,
+    dest_skims: str | Path,
+    *,
+    require_existing_source: bool = False,
+) -> Path | None:
+    """Stage ``initial_skims`` (and its provenance sidecar) from admission config.
+
+    Returns the resolved source path if staged, or ``None`` if no admission
+    source URI is configured (or if it is missing and ``require_existing_source``
+    is ``False``).
+    """
+    from pilates.utils.config_helpers import get_setting
+
+    raw_source_uri = get_setting(
+        settings,
+        "activitysim.admission.initial_skims.expectation.source_uri",
+    )
+    if not raw_source_uri:
+        raw_source_uri = get_setting(
+            settings,
+            "activitysim.admission.initial_skims.expectation.expected_bytes_path",
+        )
+    cand_path_obj = resolve_local_source_uri(
+        str(raw_source_uri) if raw_source_uri else None
+    )
+    if cand_path_obj is None:
+        return None
+    if not cand_path_obj.is_file():
+        if require_existing_source:
+            raise FileNotFoundError(
+                f"Configured initial_skims source_uri does not exist: {cand_path_obj}"
+            )
+        return None
+
+    dest_path = Path(dest_skims)
+    if dest_path.is_symlink() and not dest_path.exists():
+        try:
+            dest_path.unlink()
+        except OSError:
+            pass
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cand_path_obj, dest_path)
+
+    sidecar_src = Path(f"{cand_path_obj}.provenance.json")
+    sidecar_dst = Path(f"{dest_path}.provenance.json")
+    if sidecar_dst.is_symlink() and not sidecar_dst.exists():
+        try:
+            sidecar_dst.unlink()
+        except OSError:
+            pass
+    if sidecar_src.is_file() and not sidecar_dst.exists():
+        shutil.copy2(sidecar_src, sidecar_dst)
+    return cand_path_obj
+
+
 __all__ = [
     "AdmissionMetadataLogger",
     "extract_admission_reports",
@@ -127,4 +184,5 @@ __all__ = [
     "persist_admission_report",
     "resolve_local_source_uri",
     "resolve_tracker_report_dir",
+    "stage_initial_skims_from_admission",
 ]
