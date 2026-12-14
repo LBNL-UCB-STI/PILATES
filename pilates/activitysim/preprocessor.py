@@ -2147,41 +2147,83 @@ class ActivitysimPreprocessor(GenericPreprocessor):
                     ActivitySimInputAdmissionError,
                     has_initial_skims_admission_policy,
                 )
+                from pilates.config.admission import (
+                    DeclaredDigestExpectation,
+                    PriorRunExpectation,
+                )
+                from pilates.utils.admission_helpers import resolve_local_source_uri
 
+                staged_from_admission = False
                 if has_initial_skims_admission_policy(settings):
                     policy = settings.activitysim.admission.initial_skims
-                    if policy is not None and policy.mode == "strict":
+                    raw_source_uri: Optional[str] = None
+                    if policy is not None:
+                        expectation = policy.expectation
+                        if isinstance(expectation, DeclaredDigestExpectation):
+                            raw_source_uri = expectation.source_uri
+                        elif (
+                            isinstance(expectation, PriorRunExpectation)
+                            and expectation.expected_bytes_path is not None
+                        ):
+                            raw_source_uri = str(expectation.expected_bytes_path)
+                    cand_path_obj = resolve_local_source_uri(raw_source_uri)
+                    if cand_path_obj is not None and cand_path_obj.is_file():
+                        dest_dir = os.path.dirname(
+                            path_to_beam_skims_in_current_run_workspace
+                        )
+                        os.makedirs(dest_dir, exist_ok=True)
+                        shutil.copy2(
+                            cand_path_obj, path_to_beam_skims_in_current_run_workspace
+                        )
+                        sidecar_src = Path(f"{cand_path_obj}.provenance.json")
+                        sidecar_dst = Path(
+                            f"{path_to_beam_skims_in_current_run_workspace}.provenance.json"
+                        )
+                        if sidecar_src.is_file() and not sidecar_dst.exists():
+                            shutil.copy2(sidecar_src, sidecar_dst)
+                        logger.info(
+                            "[ActivitysimPreprocessor] Staged initial skims from admission source_uri: %s -> %s",
+                            cand_path_obj,
+                            path_to_beam_skims_in_current_run_workspace,
+                        )
+                        staged_from_admission = True
+                    elif policy is not None and policy.mode == "strict":
                         raise ActivitySimInputAdmissionError(
                             "ActivitySim initial skims admission policy is strict, "
                             "but no staged skims exist in workspace and silent fallback "
                             "to production skims is prohibited: "
                             f"{path_to_beam_skims_in_current_run_workspace}"
                         )
-                logger.info(
-                    "[ActivitysimPreprocessor] BEAM skims not found in current workspace. Copying from production."
-                )
-                try:
-                    from pilates.beam.preprocessor import BeamPreprocessor
+                if not staged_from_admission:
+                    logger.info(
+                        "[ActivitysimPreprocessor] BEAM skims not found in current workspace. Copying from production."
+                    )
+                    try:
+                        from pilates.beam.preprocessor import BeamPreprocessor
 
-                    beam_production_path = BeamPreprocessor._find_beam_production_path(
-                        settings, settings.run.region
-                    )
-                except Exception:
-                    beam_production_path = os.path.abspath(
-                        os.path.join(
-                            find_project_root(),
-                            "pilates",
-                            "beam",
-                            "production",
-                            settings.run.region,
+                        beam_production_path = (
+                            BeamPreprocessor._find_beam_production_path(
+                                settings, settings.run.region
+                            )
                         )
+                    except Exception:
+                        beam_production_path = os.path.abspath(
+                            os.path.join(
+                                find_project_root(),
+                                "pilates",
+                                "beam",
+                                "production",
+                                settings.run.region,
+                            )
+                        )
+                    dest_dir = os.path.dirname(
+                        path_to_beam_skims_in_current_run_workspace
                     )
-                dest_dir = os.path.dirname(path_to_beam_skims_in_current_run_workspace)
-                os.makedirs(dest_dir, exist_ok=True)
-                shutil.copyfile(
-                    os.path.join(beam_production_path, skims_fname),
-                    path_to_beam_skims_in_current_run_workspace,
-                )
+                    os.makedirs(dest_dir, exist_ok=True)
+                    shutil.copyfile(
+                        os.path.join(beam_production_path, skims_fname),
+                        path_to_beam_skims_in_current_run_workspace,
+                    )
 
             if os.path.exists(path_to_beam_skims_in_current_run_workspace):
                 skims_loc = os.path.join(
