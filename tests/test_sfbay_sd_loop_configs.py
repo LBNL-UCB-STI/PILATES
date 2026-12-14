@@ -8,9 +8,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 BASE_HPC_PATH = REPO_ROOT / "scenarios/sfbay/settings-sfbay-consist-base-hpc.yaml"
 SMOKE_HPC_PATH = REPO_ROOT / "scenarios/sfbay/settings-sfbay-smoke-sd-loop-hpc.yaml"
 SMOKE_LOCAL_PATH = REPO_ROOT / "scenarios/sfbay/settings-sfbay-smoke-sd-loop-local.yaml"
+TOLL_TRIAL_HPC_PATH = (
+    REPO_ROOT / "scenarios/sfbay/settings-sfbay-toll-choice-trial-hpc.yaml"
+)
 
 EXPECTED_SKIMS_DIGEST = (
-    "sha256:file:9ac724405b5f0bcf4ae6f366d7c61f6aece5703ce631a63b15bcbce3cd13979f"
+    "sha256:file:0756eac22a50d015ed24367bef02f1655087afb9a8a1f988e8cf44ab15ffdc38"
 )
 EXPECTED_LINKSTATS_DIGEST = (
     "sha256:file:26e8153fa3e73cf3635c45cb00b185acf327dd75338ad77ca5e30ce060c6b2e5"
@@ -95,3 +98,30 @@ def test_smoke_sd_loop_resolves_when_referenced_from_repo_root(tmp_path: Path):
     finally:
         if simulated_runner_file.exists():
             simulated_runner_file.unlink()
+
+
+def test_toll_choice_trial_hpc_inherits_and_specializes():
+    cfg = load_config(TOLL_TRIAL_HPC_PATH)
+    assert cfg.run.region == "sfbay"
+    assert cfg.run.supply_demand_iters == 4
+    assert cfg.run.output_run_name == "consist-sfbay-toll-choice-trial-2017"
+    assert cfg.run.models.activity_demand == "activitysim"
+    assert cfg.run.models.travel == "beam"
+    assert cfg.run.models.land_use is None
+    assert cfg.run.models.vehicle_ownership is None
+
+    assert (
+        cfg.infrastructure.singularity_images["beam"]
+        == "docker://zaneedell/beam:1.1-beta-v261214"
+    )
+    assert cfg.infrastructure.docker_images["beam"] == "zaneedell/beam:1.1-beta-v261214"
+
+    assert cfg.activitysim.household_sample_size == 200000
+    assert (
+        cfg.activitysim.admission.initial_skims.expectation.identity
+        == EXPECTED_SKIMS_DIGEST
+    )
+
+    assert cfg.beam.config == "scenarios/sfbay-pilates-toll-choice-trial.conf"
+    assert cfg.beam.sample == 1.0
+    assert cfg.beam.memory == "150g"

@@ -1,0 +1,36 @@
+# =============================================================================
+# PILATES Configuration File (Inherited Format)
+# SFBay ActivitySim <-> BEAM Toll-Choice Routing Trial on Lawrencium HPC
+# - 200k ActivitySim household sample (~7.4% of SFBay, matching FC07 capacity)
+# - 4 supply-demand iterations (activitysim + beam)
+# - Admits toll-repaired full SFBay skims (sfbay-base-skims.omx)
+# - Uses BEAM image zaneedell/beam:1.1-beta-v261214 (e19e86320825)
+# =============================================================================
+
+base: scenarios/sfbay/settings-sfbay-consist-base-hpc.yaml
+
+run:
+  start_year: 2017
+  end_year: 2017
+  supply_demand_iters: 4
+  output_run_name: consist-sfbay-toll-choice-trial-2017
+  models:
+    land_use: null
+    vehicle_ownership: null
+    activity_demand: activitysim
+    travel: beam
+
+infrastructure:
+  singularity_images:
+    beam: docker://zaneedell/beam:1.1-beta-v261214
+  docker_images:
+    beam: zaneedell/beam:1.1-beta-v261214
+
+activitysim:
+  household_sample_size: 200000
+  num_processes: 20
+
+beam:
+  config: scenarios/sfbay-pilates-toll-choice-trial.conf
+  sample: 1.0
+  memory: 150g
