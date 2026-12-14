@@ -1,7 +1,7 @@
 # =============================================================================
 # PILATES Configuration File (Inherited Format)
 # SFBay ActivitySim <-> BEAM Toll-Choice Routing Trial on Lawrencium HPC
-# - 200k ActivitySim household sample (~7.4% of SFBay, matching FC07 capacity)
+# - 250k ActivitySim household sample (~9% of SFBay, matching FC07 capacity)
 # - 4 supply-demand iterations (activitysim + beam)
 # - Admits toll-repaired full SFBay skims (sfbay-base-skims.omx)
 # - Uses BEAM image zaneedell/beam:1.1-beta-v261214 (e19e86320825)
@@ -27,7 +27,7 @@ infrastructure:
     beam: zaneedell/beam:1.1-beta-v261214
 
 activitysim:
-  household_sample_size: 200000
+  household_sample_size: 250000
   num_processes: 20
 
 beam:

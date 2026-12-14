@@ -116,7 +116,7 @@ def test_toll_choice_trial_hpc_inherits_and_specializes():
     )
     assert cfg.infrastructure.docker_images["beam"] == "zaneedell/beam:1.1-beta-v261214"
 
-    assert cfg.activitysim.household_sample_size == 200000
+    assert cfg.activitysim.household_sample_size == 250000
     assert (
         cfg.activitysim.admission.initial_skims.expectation.identity
         == EXPECTED_SKIMS_DIGEST
