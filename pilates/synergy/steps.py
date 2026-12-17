@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
+import consist
 import numpy as np
 import pandas as pd
 from consist import ExecutionOptions, RunResult, define_step
 from consist.digest import digest_table
 
 from pilates.synergy.config import SynergyConfig
+from pilates.synergy.popdelta_driver import PopulationSnapshot
 
 from pilates.synergy.workarounds import (
     EMPTY_VEHICLES,
@@ -124,7 +127,9 @@ def stage_parquet_from_popdelta(
 
 # [Without Consist] Just checks `if (popdelta_dir / "store.json").is_file(): return`
 # with no ctd2 digest verification against small_example_tables.h5.
-def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
+def ensure_genesis_store(
+    base_tables_path: Path, popdelta_dir: Path
+) -> PopulationSnapshot:
     """Genesis commit: creates or verifies the 2010 base popdelta store."""
     if not base_tables_path.is_file():
         raise FileNotFoundError(
@@ -144,7 +149,8 @@ def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
     if popdelta_dir.is_dir() and (popdelta_dir / "store.json").is_file():
         init_manifest = popdelta_dir / "deltas" / "1_initial_commit" / "manifest.json"
         verify_manifest_digests(init_manifest, p_digest, hh_digest, "1_initial_commit")
-        return
+        store = PopulationStore(popdelta_dir)
+        return PopulationSnapshot.from_store(store, "1_initial_commit")
 
     base_pop = Population(households=hh_2010, persons=p_2010, vehicles=EMPTY_VEHICLES)
     store = PopulationStore.create(path=popdelta_dir, population=base_pop)
@@ -155,22 +161,19 @@ def ensure_genesis_store(base_tables_path: Path, popdelta_dir: Path) -> None:
         "households_digest": hh_digest,
     }
     init_manifest.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+    return PopulationSnapshot.from_store(store, "1_initial_commit")
 
 
-def commit_run_outputs(
+def _commit_tables_to_store(
     store: Any,
     delta_name: str,
-    run_result: RunResult,
+    persons: pd.DataFrame,
+    households: pd.DataFrame,
+    *,
+    consist_run_id: str | None = None,
     column_action: Optional[Literal["add", "replace"]] = None,
 ) -> str:
-    """Validate ctd2 digests against an existing delta or commit Consist run outputs."""
-    persons_path = Path(run_result.outputs["persons"].path)
-    households_path = Path(run_result.outputs["households"].path)
-
-    persons = read_parquet_table(persons_path, id_col="person_id")
-    households = read_parquet_table(households_path, id_col="household_id")
-    consist_run_id = str(run_result.run.id)
-
+    """Validate ctd2 digests against an existing delta or commit tables to popdelta."""
     matched = delta_name_for(store, delta_name)
     if matched:
         if column_action is not None:
@@ -191,9 +194,13 @@ def commit_run_outputs(
         )
         return delta_name
 
-    delta_path = store.create_delta(
-        delta_name, metadata={"consist_run_id": consist_run_id}
-    )
+    run_id = consist_run_id
+    if run_id is None:
+        active_run = consist.current_run()
+        run_id = str(active_run.id) if active_run is not None else None
+
+    metadata = {"consist_run_id": run_id} if run_id is not None else {}
+    delta_path = store.create_delta(delta_name, metadata=metadata)
     if column_action is not None:
         store.add_to_current_delta("persons", columns={column_action: persons})
         store.add_to_current_delta("households", columns={column_action: households})
@@ -206,15 +213,37 @@ def commit_run_outputs(
     hh_digest = digest_table(committed_pop.table("households"), profile="ctd2")
     manifest_file = delta_path / "manifest.json"
     manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
-    manifest_data.setdefault("metadata", {}).update(
-        {
-            "consist_run_id": consist_run_id,
-            "persons_digest": p_digest,
-            "households_digest": hh_digest,
-        }
-    )
+    meta_updates: dict[str, Any] = {
+        "persons_digest": p_digest,
+        "households_digest": hh_digest,
+    }
+    if run_id is not None:
+        meta_updates["consist_run_id"] = run_id
+    manifest_data.setdefault("metadata", {}).update(meta_updates)
     manifest_file.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
     return delta_name
+
+
+def commit_run_outputs(
+    store: Any,
+    delta_name: str,
+    run_result: RunResult,
+    column_action: Optional[Literal["add", "replace"]] = None,
+) -> str:
+    """Validate ctd2 digests against an existing delta or commit Consist run outputs."""
+    persons_path = Path(run_result.outputs["persons"].path)
+    households_path = Path(run_result.outputs["households"].path)
+
+    persons = read_parquet_table(persons_path, id_col="person_id")
+    households = read_parquet_table(households_path, id_col="household_id")
+    return _commit_tables_to_store(
+        store,
+        delta_name,
+        persons,
+        households,
+        consist_run_id=str(run_result.run.id),
+        column_action=column_action,
+    )
 
 
 def _write_tenure_outputs(
@@ -232,17 +261,19 @@ def _write_tenure_outputs(
     return {"persons": out_persons, "households": out_households}
 
 
-@define_step(outputs=["persons", "households"])
+@define_step(outputs=["population"])
 def init_tenure_step(
-    persons: Path,
-    households: Path,
+    population: Population,
+    popdelta_dir: Path,
     forecast_year: int = 2010,
     output_dir: Path | None = None,
-) -> Dict[str, Path]:
+) -> PopulationSnapshot:
     """Estimate initial POLARIS time_in_home and time_in_job for 2010 base tables."""
     check_synergy_dependencies()
     np.random.seed(100)
-    proj = project_demos_to_polaris_tenure(households, persons, validate=True)
+    proj = project_demos_to_polaris_tenure(
+        population.table("households"), population.table("persons"), validate=True
+    )
     hh_polaris, p_polaris = proj.households, proj.persons
 
     hh_polaris["time_in_home"] = np.maximum(
@@ -251,22 +282,90 @@ def init_tenure_step(
     p_polaris["time_in_job"] = np.maximum(
         estimate_time_in_job(hh_polaris, p_polaris).to_numpy(), 0.0
     )
-    return _write_tenure_outputs(
-        hh_polaris, p_polaris, forecast_year, output_dir=output_dir
+    _write_tenure_outputs(hh_polaris, p_polaris, forecast_year, output_dir=output_dir)
+
+    store = PopulationStore(popdelta_dir)
+    delta_name = f"tenure_{forecast_year}"
+    _commit_tables_to_store(
+        store,
+        delta_name,
+        p_polaris[["person_id", "time_in_job"]],
+        hh_polaris[["household_id", "time_in_home"]],
+        column_action="add",
+    )
+    return PopulationSnapshot.from_store(store, delta_name)
+
+
+@define_step(outputs=["population"])
+def run_demos_step(
+    population: Population,
+    popdelta_dir: Path,
+    staged_dir: Path,
+    output_dir: Path,
+    config_dir: Path,
+    data_input_dir: Path,
+    config_name: str,
+    demos_image: str,
+    base_year: int,
+    forecast_year: int,
+) -> PopulationSnapshot:
+    """Stage in-memory population to Parquet, run DEMOS container, and commit delta."""
+    check_synergy_dependencies()
+    pop_stage_dir = staged_dir / f"pop_{base_year}"
+    pop_stage_dir.mkdir(parents=True, exist_ok=True)
+    population.table("persons").to_parquet(
+        pop_stage_dir / "persons.parquet", index=False
+    )
+    population.table("households").to_parquet(
+        pop_stage_dir / "households.parquet", index=False
     )
 
+    out_year_dir = output_dir / f"year_{forecast_year}"
+    out_year_dir.mkdir(parents=True, exist_ok=True)
 
-@define_step(outputs=["persons", "households"])
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "-w",
+        "/workspace",
+        "-v",
+        f"{config_dir}:/workspace/config",
+        "-v",
+        f"{data_input_dir}:/workspace/data/small_example",
+        "-v",
+        f"{staged_dir}:/workspace/data/staged",
+        "-v",
+        f"{output_dir}:/workspace/data/output",
+        demos_image,
+        "-cfg",
+        f"/workspace/config/{config_name}",
+    ]
+    subprocess.run(cmd, check=True)
+
+    persons = read_parquet_table(out_year_dir / "persons.parquet", id_col="person_id")
+    households = read_parquet_table(
+        out_year_dir / "households.parquet", id_col="household_id"
+    )
+    store = PopulationStore(popdelta_dir)
+    delta_name = f"year_{forecast_year}"
+    _commit_tables_to_store(store, delta_name, persons, households)
+    return PopulationSnapshot.from_store(store, delta_name)
+
+
+@define_step(outputs=["population"])
 def update_tenure_step(
-    persons: Path,
-    households: Path,
+    population: Population,
+    popdelta_dir: Path,
     forecast_year: int,
     output_dir: Path | None = None,
-) -> Dict[str, Path]:
-    """Evaluate POLARIS home/work location changes and write 2-column tenure updates."""
+) -> PopulationSnapshot:
+    """Evaluate POLARIS home/work location changes and commit 2-column tenure updates."""
     check_synergy_dependencies()
     np.random.seed(100 + forecast_year)
-    proj = project_demos_to_polaris_tenure(households, persons, validate=True)
+    proj = project_demos_to_polaris_tenure(
+        population.table("households"), population.table("persons"), validate=True
+    )
     hh_polaris, p_polaris = proj.households, proj.persons
 
     hh_changed = check_home_location_change(hh_polaris, p_polaris).to_numpy()
@@ -277,6 +376,15 @@ def update_tenure_step(
     p_polaris["time_in_job"] = np.where(
         p_changed, 0.0, p_polaris["time_in_job"].to_numpy() + 1.0
     )
-    return _write_tenure_outputs(
-        hh_polaris, p_polaris, forecast_year, output_dir=output_dir
+    _write_tenure_outputs(hh_polaris, p_polaris, forecast_year, output_dir=output_dir)
+
+    store = PopulationStore(popdelta_dir)
+    delta_name = f"tenure_{forecast_year}"
+    _commit_tables_to_store(
+        store,
+        delta_name,
+        p_polaris[["person_id", "time_in_job"]],
+        hh_polaris[["household_id", "time_in_home"]],
+        column_action="replace",
     )
+    return PopulationSnapshot.from_store(store, delta_name)

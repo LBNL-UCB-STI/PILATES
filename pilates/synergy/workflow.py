@@ -7,27 +7,20 @@ import shutil
 import time
 from pathlib import Path
 
-from consist import ExecutionOptions, RunResult, Tracker
+from consist import Artifact, ExecutionOptions, RunResult, Tracker
 
 from pilates.synergy.config import SynergyConfig
+from pilates.synergy.popdelta_driver import PopulationSnapshot, register_popdelta_driver
 from pilates.synergy.steps import (
     DEFAULT_TENURE_CONTRACT_PATH,
     DEFAULT_TENURE_SCHEMA_PATH,
-    commit_run_outputs,
-    demos_container_options,
     demos_inputs,
     ensure_genesis_store,
     init_tenure_step,
-    stage_parquet_from_popdelta,
+    run_demos_step,
     update_tenure_step,
 )
 from pilates.synergy.workarounds import check_synergy_dependencies
-
-# Guarded import of popdelta PopulationStore
-try:
-    from popdelta import PopulationStore
-except ImportError:
-    PopulationStore = None  # type: ignore[assignment,misc]
 
 
 def _format_step_status(label: str, result: RunResult, elapsed_sec: float) -> str:
@@ -77,11 +70,13 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             "Please ensure data/small_example is populated from NatLabRockies/DEMOS."
         )
 
-    # Step 0: Genesis commit in popdelta store
+    # Step 0: Register popdelta Consist driver & initialize genesis commit
+    register_popdelta_driver()
     popdelta_dir = cfg.popdelta_dir or (ws / "popdelta_store")
     print("\n--- [Genesis] popdelta Ledger Initialization ---")
-    ensure_genesis_store(base_tables_path, popdelta_dir)
-    store = PopulationStore(popdelta_dir)
+    current_pop: PopulationSnapshot | Artifact = ensure_genesis_store(
+        base_tables_path, popdelta_dir
+    )
 
     # [Without Consist] No Tracker, mounts, scenario, or schema dependency tracking needed;
     # you would just call the functions and subprocess.run(...) directly in a loop.
@@ -90,6 +85,7 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
         "config": str(cfg.config_dir),
         "staged": str(cfg.staged_dir),
         "outputs": str(cfg.output_dir),
+        "popdelta": str(popdelta_dir),
     }
     if DEFAULT_TENURE_CONTRACT_PATH.exists():
         mounts["schemas"] = str(DEFAULT_TENURE_CONTRACT_PATH.parents[1])
@@ -108,21 +104,18 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
     ]
 
     with tracker.scenario("demos_polaris_2010_2012") as sc:
-        init_stage_dir = cfg.staged_dir / "pop_2010_raw"
-        stage_parquet_from_popdelta(store, "1_initial_commit", init_stage_dir)
-
         print("\n--- 2010: polaris-tenure step (init) ---")
         t0 = time.perf_counter()
         init_result = sc.run(
             name="polaris_tenure_2010",
             fn=init_tenure_step,
-            inputs={
-                "persons": init_stage_dir / "persons.parquet",
-                "households": init_stage_dir / "households.parquet",
-            },
+            inputs={"population": current_pop},
             depends_on=tenure_depends,
             execution_options=ExecutionOptions(
-                runtime_kwargs={"output_dir": cfg.output_dir / "tenure_2010"},
+                runtime_kwargs={
+                    "popdelta_dir": popdelta_dir,
+                    "output_dir": cfg.output_dir / "tenure_2010",
+                },
             ),
             config={"forecast_year": 2010},
             year=2010,
@@ -132,34 +125,34 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
                 "[2010] polaris-tenure", init_result, time.perf_counter() - t0
             )
         )
-        prev_delta = commit_run_outputs(
-            store, "tenure_2010", init_result, column_action="add"
-        )
+        current_pop = init_result.outputs["population"]
 
         for base_year, forecast_year in cfg.year_chain:
-            print(f"\n--- {base_year} -> {forecast_year}: DEMOS (Parquet I/O) ---")
-            staged_dir = cfg.staged_dir / f"pop_{base_year}"
-            stage_parquet_from_popdelta(store, prev_delta, staged_dir)
+            print(f"\n--- {base_year} -> {forecast_year}: DEMOS (in-memory store) ---")
             config_name = f"demos_config_{forecast_year}.toml"
-            out_year_dir = cfg.output_dir / f"year_{forecast_year}"
 
             t0 = time.perf_counter()
             sim_result = sc.run(
                 name=f"demos_simulate_{forecast_year}",
+                fn=run_demos_step,
                 inputs={
                     **demos_inputs(cfg.config_dir, cfg.data_input_dir, config_name),
-                    "persons": staged_dir / "persons.parquet",
-                    "households": staged_dir / "households.parquet",
+                    "population": current_pop,
                 },
-                output_paths={
-                    "persons": out_year_dir / "persons.parquet",
-                    "households": out_year_dir / "households.parquet",
-                },
-                execution_options=demos_container_options(cfg, config_name),
+                execution_options=ExecutionOptions(
+                    runtime_kwargs={
+                        "popdelta_dir": popdelta_dir,
+                        "staged_dir": cfg.staged_dir,
+                        "output_dir": cfg.output_dir,
+                        "config_dir": cfg.config_dir,
+                        "data_input_dir": cfg.data_input_dir,
+                        "config_name": config_name,
+                        "demos_image": cfg.demos_image,
+                    }
+                ),
                 config={
                     "base_year": base_year,
                     "forecast_year": forecast_year,
-                    "input_delta": prev_delta,
                 },
                 year=forecast_year,
             )
@@ -170,21 +163,19 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
                     time.perf_counter() - t0,
                 )
             )
-            commit_run_outputs(store, f"year_{forecast_year}", sim_result)
+            current_pop = sim_result.outputs["population"]
 
             print(f"\n--- {forecast_year}: polaris-tenure step (update) ---")
             t1 = time.perf_counter()
             tenure_result = sc.run(
                 name=f"polaris_tenure_{forecast_year}",
                 fn=update_tenure_step,
-                inputs={
-                    "persons": sim_result.outputs["persons"],
-                    "households": sim_result.outputs["households"],
-                },
+                inputs={"population": current_pop},
                 depends_on=tenure_depends,
                 execution_options=ExecutionOptions(
                     runtime_kwargs={
-                        "output_dir": cfg.output_dir / f"tenure_{forecast_year}"
+                        "popdelta_dir": popdelta_dir,
+                        "output_dir": cfg.output_dir / f"tenure_{forecast_year}",
                     },
                 ),
                 config={"forecast_year": forecast_year},
@@ -197,9 +188,7 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
                     time.perf_counter() - t1,
                 )
             )
-            prev_delta = commit_run_outputs(
-                store, f"tenure_{forecast_year}", tenure_result, column_action="replace"
-            )
+            current_pop = tenure_result.outputs["population"]
 
     print("\nSynergy DEMOS popdelta workflow complete.")
     return ws
