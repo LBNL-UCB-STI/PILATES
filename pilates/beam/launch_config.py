@@ -48,9 +48,23 @@ _ACTIVITYSIM_SKIMS_FILE_BASE_NAME_KEY = (
 _FULL_SKIM_CALCULATION_TIMEOUT_HOURS_KEY = (
     "beam.urbansim.backgroundODSkimsCreator.calculationTimeoutHours"
 )
+_AGENT_SAMPLE_SIZE_KEY = "beam.agentsim.agentSampleSizeAsFractionOfPopulation"
+_LAST_ITERATION_KEY = "beam.agentsim.lastIteration"
+_PHYSSIM_RELAXATION_TYPE_KEY = "beam.physsim.relaxation.type"
+_PHYSSIM_RELAXATION_ITERATION_KEYS: dict[str, str] = {
+    "experiment_2.0": "beam.physsim.relaxation.experiment2_0.internalNumberOfIterations",
+    "experiment_2.1": "beam.physsim.relaxation.experiment2_1.internalNumberOfIterations",
+    "experiment_3.0": "beam.physsim.relaxation.experiment3_0.internalNumberOfIterations",
+}
+_DEFAULT_PHYSSIM_RELAXATION_ITERATION_KEY = _PHYSSIM_RELAXATION_ITERATION_KEYS[
+    "experiment_2.1"
+]
 _POLICY_OVERRIDE_KEYS: tuple[str, ...] = (
     "beam.inputDirectory",
     "beam.agentsim.agents.vehicles.vehiclesFilePath",
+    _AGENT_SAMPLE_SIZE_KEY,
+    _LAST_ITERATION_KEY,
+    *_PHYSSIM_RELAXATION_ITERATION_KEYS.values(),
     _ACTIVITYSIM_SKIMS_FILE_BASE_NAME_KEY,
     _FULL_SKIM_CALCULATION_TIMEOUT_HOURS_KEY,
     *_ARTIFACT_FORMAT_POLICY_KEYS.values(),
@@ -334,6 +348,17 @@ def compute_beam_launch_overrides(
                 overrides[_FULL_SKIM_CALCULATION_TIMEOUT_HOURS_KEY] = int(
                     getattr(full_skim, "calculation_timeout_hours", 72)
                 )
+
+    sim_overrides, introduces_missing_sim_key = (
+        _simulation_scale_and_iteration_overrides(
+            settings=settings,
+            config_tree=config_tree,
+        )
+    )
+    overrides.update(sim_overrides)
+    introduces_missing_format_key = (
+        introduces_missing_format_key or introduces_missing_sim_key
+    )
 
     inputs = prepared_inputs or {}
     warmstart = inputs.get(LINKSTATS_WARMSTART)
@@ -734,6 +759,73 @@ def _write_synthetic_parquet_stub(
         ),
     }
     pq.write_table(tables[stem], path)
+
+
+def _simulation_scale_and_iteration_overrides(
+    *,
+    settings: SettingsLike,
+    config_tree: dict[str, Any] | None,
+) -> tuple[dict[str, Any], bool]:
+    """Return sample-size and iteration overrides from ``settings.beam``."""
+
+    beam_cfg = getattr(settings, "beam", None)
+    if beam_cfg is None:
+        return {}, False
+
+    overrides: dict[str, Any] = {}
+    introduces_missing_key = False
+
+    def _apply_override(key: str, expected: float | int, label: str) -> None:
+        nonlocal introduces_missing_key
+        overrides[key] = expected
+        if config_tree is None:
+            return
+        from pilates.beam.config_hocon import _lookup_dotted_key
+
+        source_value = _lookup_dotted_key(config_tree, key)
+        if source_value is None:
+            introduces_missing_key = True
+            logger.info(
+                "PILATES %s adds BEAM config key %s=%r.",
+                label,
+                key,
+                expected,
+            )
+        elif source_value != expected:
+            logger.warning(
+                "PILATES %s overrides BEAM config: %s=%r -> %r.",
+                label,
+                key,
+                source_value,
+                expected,
+            )
+
+    sample = getattr(beam_cfg, "sample", None)
+    if sample is not None:
+        _apply_override(_AGENT_SAMPLE_SIZE_KEY, float(sample), "beam.sample")
+
+    last_iteration = getattr(beam_cfg, "last_iteration", None)
+    if last_iteration is not None:
+        _apply_override(_LAST_ITERATION_KEY, int(last_iteration), "beam.last_iteration")
+
+    jdeqsim_iterations = getattr(beam_cfg, "jdeqsim_iterations", None)
+    if jdeqsim_iterations is not None:
+        relaxation_key = _DEFAULT_PHYSSIM_RELAXATION_ITERATION_KEY
+        if config_tree is not None:
+            from pilates.beam.config_hocon import _lookup_dotted_key
+
+            relaxation_type = _lookup_dotted_key(
+                config_tree, _PHYSSIM_RELAXATION_TYPE_KEY
+            )
+            if isinstance(relaxation_type, str):
+                relaxation_key = _PHYSSIM_RELAXATION_ITERATION_KEYS.get(
+                    relaxation_type, _DEFAULT_PHYSSIM_RELAXATION_ITERATION_KEY
+                )
+        _apply_override(
+            relaxation_key, int(jdeqsim_iterations), "beam.jdeqsim_iterations"
+        )
+
+    return overrides, introduces_missing_key
 
 
 def _activitysim_skims_file_base_name_override(

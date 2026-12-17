@@ -244,7 +244,7 @@ shared:
   database:
     enabled: true
     type: duckdb
-    path: /global/home/users/$USER/scratch/sources/PILATES/pilates/database/provenance_seattle.duckdb
+    path: /global/home/groups-sw/pc_beamcore/database/provenance_seattle.duckdb
 
 # =============================================================================
 # INFRASTRUCTURE CONFIGURATION
@@ -298,6 +298,15 @@ activitysim:
   validation_folder: pilates/activitysim/validation
   subdir: configs
   main_configs_dir: configs_extended
+  admission:
+    initial_skims:
+      mode: strict
+      expectation:
+        kind: declared_digest
+        identity: "sha256:file:fc40d0264a5cf5c133080a2baad4a1e1610a446437f81c3ec48b60103d09fdcb"
+        source_label: "full seattle skims with toll-repaired SOV/SOVTOLL"
+        source_uri: "/global/home/groups-sw/pc_beamcore/skims/seattle-base-skims.omx"
+        provenance_sidecar_path: "/global/home/groups-sw/pc_beamcore/skims/seattle-base-skims.omx.provenance.json"
 
   region_mappings:
     region_to_subdir:

@@ -10,7 +10,7 @@ SMOKE_HPC_PATH = REPO_ROOT / "scenarios/sfbay/settings-sfbay-smoke-sd-loop-hpc.y
 SMOKE_LOCAL_PATH = REPO_ROOT / "scenarios/sfbay/settings-sfbay-smoke-sd-loop-local.yaml"
 
 EXPECTED_SKIMS_DIGEST = (
-    "sha256:file:9ac724405b5f0bcf4ae6f366d7c61f6aece5703ce631a63b15bcbce3cd13979f"
+    "sha256:file:0756eac22a50d015ed24367bef02f1655087afb9a8a1f988e8cf44ab15ffdc38"
 )
 EXPECTED_LINKSTATS_DIGEST = (
     "sha256:file:26e8153fa3e73cf3635c45cb00b185acf327dd75338ad77ca5e30ce060c6b2e5"

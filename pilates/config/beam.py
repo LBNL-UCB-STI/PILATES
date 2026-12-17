@@ -153,6 +153,23 @@ class BeamConfig(BaseModel):
 
     config: str = Field(..., description="Main BEAM config file")
     sample: float = Field(1.0, description="Population sample fraction", ge=0.0, le=1.0)
+    last_iteration: Optional[int] = Field(
+        None,
+        ge=0,
+        description=(
+            "Optional BEAM agentsim lastIteration override "
+            "(beam.agentsim.lastIteration). When omitted, uses the BEAM .conf value."
+        ),
+    )
+    jdeqsim_iterations: Optional[int] = Field(
+        None,
+        ge=1,
+        description=(
+            "Optional JDEQSim relaxation inner iterations override "
+            "(beam.physsim.relaxation.<experiment>.internalNumberOfIterations). "
+            "When omitted, uses the BEAM .conf value."
+        ),
+    )
     replanning_portion: float = Field(
         0.4, description="Replanning portion", ge=0.0, le=1.0
     )
