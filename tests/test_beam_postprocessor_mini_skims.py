@@ -198,3 +198,161 @@ def test_merge_mini_skims_normalizes_beam_time_period_labels(
         ]
     finally:
         actual.close()
+
+
+def _make_toll_skim_dataset(
+    path: Path,
+    *,
+    vars_data: dict[str, np.ndarray],
+) -> Path:
+    coords = {
+        "otaz": np.arange(2),
+        "dtaz": np.arange(2),
+        "time_period": np.asarray(["EA", "AM"], dtype="<U2"),
+    }
+    ds = xr.Dataset(
+        {
+            name: xr.DataArray(
+                arr.astype(np.float32),
+                dims=("otaz", "dtaz", "time_period"),
+            )
+            for name, arr in vars_data.items()
+        },
+        coords=coords,
+    )
+    ds.to_zarr(path, mode="w", consolidated=True, zarr_format=2)
+    ds.close()
+    return path
+
+
+def test_merge_zarr_skims_updates_sovtoll_without_trips_and_guards_zero_time(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    def _grid(val: float) -> np.ndarray:
+        return np.full((2, 2, 2), val, dtype=np.float32)
+
+    master_vars = {
+        "SOV_TIME": _grid(20.0),
+        "SOV_DIST": _grid(10.0),
+        "SOV_BTOLL": _grid(500.0),
+        "SOV_TRIPS": _grid(1.0),
+        "SOV_FAILURES": _grid(0.0),
+        "SOVTOLL_TIME": _grid(15.0),
+        "SOVTOLL_DIST": _grid(10.0),
+        "SOVTOLL_BTOLL": _grid(0.0),
+        "SOVTOLL_VTOLL": _grid(700.0),
+        "HOV2_TIME": _grid(20.0),
+        "HOV2_DIST": _grid(10.0),
+        "HOV2_BTOLL": _grid(500.0),
+        "HOV2TOLL_TIME": _grid(15.0),
+        "HOV2TOLL_DIST": _grid(10.0),
+        "HOV2TOLL_VTOLL": _grid(700.0),
+        "HOV3_TIME": _grid(20.0),
+        "HOV3TOLL_TIME": _grid(15.0),
+    }
+    main_path = _make_toll_skim_dataset(
+        tmp_path / "main_toll.zarr", vars_data=master_vars
+    )
+
+    sov_time = _grid(25.0)
+    sov_time[0, 1, 0] = 0.0  # Invalid zero-time observation despite SOV_TRIPS > 0
+    sov_dist = _grid(12.0)
+    sov_dist[0, 1, 0] = 99.0  # Must NOT overwrite base SOV_DIST when SOV_TIME == 0
+    sov_btoll = _grid(0.0)  # Valid zero bridge toll when SOV_TIME > 0
+    sov_btoll[0, 1, 0] = 999.0  # Must NOT overwrite base SOV_BTOLL when SOV_TIME == 0
+
+    sovtoll_time = _grid(0.0)
+    sovtoll_time[1, 0, 1] = 11.0
+    sovtoll_dist = _grid(0.0)
+    sovtoll_dist[1, 0, 1] = 9.5
+    sovtoll_vtoll = _grid(0.0)
+    sovtoll_vtoll[1, 0, 1] = 850.0
+
+    partial_vars = {
+        "SOV_TRIPS": _grid(2.0),
+        "SOV_FAILURES": _grid(0.0),
+        "SOV_TIME": sov_time,
+        "SOV_DIST": sov_dist,
+        "SOV_BTOLL": sov_btoll,
+        # Intentionally omit SOVTOLL_TRIPS and SOVTOLL_FAILURES (matches BEAM partial zarr)
+        "SOVTOLL_TIME": sovtoll_time,
+        "SOVTOLL_DIST": sovtoll_dist,
+        "SOVTOLL_VTOLL": sovtoll_vtoll,
+    }
+    partial_path = _make_toll_skim_dataset(
+        tmp_path / "partial_toll.zarr", vars_data=partial_vars
+    )
+    output_path = tmp_path / "merged_toll.zarr"
+
+    monkeypatch.setattr(
+        pp,
+        "verify_skim_zone_order",
+        lambda settings, skim_file_path, workspace: [0, 1],
+    )
+    monkeypatch.setattr(
+        pp.zone_utils,
+        "load_canonical_zones",
+        lambda settings, workspace: pd.DataFrame(index=[0, 1]),
+    )
+
+    def _get_setting(settings, key, default=None):
+        if key == "shared.skims.periods":
+            return ["EA", "AM"]
+        if key == "consolidate_tnc_fleets":
+            return False
+        if key == "beam.skim_previous_weight":
+            return 0.9
+        if key == "beam.ridehail_path_map":
+            return {"RH_SOLO": "Solo", "RH_POOLED": "Pooled"}
+        return default
+
+    monkeypatch.setattr(pp, "get_setting", _get_setting)
+
+    with caplog.at_level("WARNING"):
+        pp._merge_beam_skims_to_zarr(
+            all_skims_path=str(main_path),
+            iteration_skims_path=str(partial_path),
+            beam_output_dir="",
+            settings=SimpleNamespace(),
+            workspace=None,
+            override=str(partial_path),
+            output_skims_path=str(output_path),
+        )
+
+    assert any("missing SOVTOLL_TRIPS" in rec.message for rec in caplog.records)
+
+    actual = xr.open_zarr(output_path, consolidated=False)
+    try:
+        # SOV_TIME==0 at (0,1,0) must not erase base SOV_TIME / SOV_DIST / SOV_BTOLL
+        assert float(actual["SOV_TIME"].values[0, 1, 0]) == 20.0
+        assert float(actual["SOV_DIST"].values[0, 1, 0]) == 10.0
+        assert float(actual["SOV_BTOLL"].values[0, 1, 0]) == 500.0
+        # Valid SOV_TIME>0 at (0,0,0) updates TIME/DIST and allows BTOLL=0.0
+        assert float(actual["SOV_TIME"].values[0, 0, 0]) == 25.0
+        assert float(actual["SOV_DIST"].values[0, 0, 0]) == 12.0
+        assert float(actual["SOV_BTOLL"].values[0, 0, 0]) == 0.0
+        # SOVTOLL merges at (1,0,1) without SOVTOLL_TRIPS and is not clobbered by SOV
+        assert float(actual["SOVTOLL_TIME"].values[1, 0, 1]) == 11.0
+        assert float(actual["SOVTOLL_DIST"].values[1, 0, 1]) == 9.5
+        assert float(actual["SOVTOLL_VTOLL"].values[1, 0, 1]) == 850.0
+        # Zero SOVTOLL_TIME at (0,0,0) preserves base SOVTOLL values
+        assert float(actual["SOVTOLL_TIME"].values[0, 0, 0]) == 15.0
+        assert float(actual["SOVTOLL_VTOLL"].values[0, 0, 0]) == 700.0
+        # Unobserved highway copies: SOV -> HOV2/HOV3 and SOVTOLL -> HOV2TOLL/HOV3TOLL
+        np.testing.assert_allclose(
+            actual["HOV2_TIME"].values, actual["SOV_TIME"].values
+        )
+        np.testing.assert_allclose(
+            actual["HOV3_TIME"].values, actual["SOV_TIME"].values
+        )
+        np.testing.assert_allclose(
+            actual["HOV2TOLL_TIME"].values, actual["SOVTOLL_TIME"].values
+        )
+        np.testing.assert_allclose(
+            actual["HOV2TOLL_VTOLL"].values, actual["SOVTOLL_VTOLL"].values
+        )
+        np.testing.assert_allclose(
+            actual["HOV3TOLL_TIME"].values, actual["SOVTOLL_TIME"].values
+        )
+    finally:
+        actual.close()

@@ -162,6 +162,19 @@ def _native_output_destination(
     return root / ".pilates-consist-outputs" / step_name / f"{key}{suffix}"
 
 
+def _beam_run_linkstats_suffix(settings: SettingsLike) -> str:
+    """Return the configured linkstats extension so Consist infers its driver."""
+    try:
+        fmt = settings.beam.artifact_formats.linkstats
+    except AttributeError:
+        fmt = None
+    if fmt == "parquet":
+        return ".parquet"
+    if fmt == "csv.gz":
+        return ".csv.gz"
+    return ".csv.gz"
+
+
 def _linkstats_warmstart_suffix(
     *,
     workspace: Any,
@@ -289,7 +302,7 @@ def _beam_run_native_output_paths(
         settings=settings, state=state, iteration=iteration
     )
     keys_and_suffixes = {
-        LINKSTATS: "",
+        LINKSTATS: _beam_run_linkstats_suffix(settings),
         BEAM_PLANS_OUT: ".csv.gz",
     }
     if is_final:

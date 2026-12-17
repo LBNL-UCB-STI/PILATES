@@ -673,3 +673,51 @@ def test_summarize_linkstats_traveltime_deltas_hourly_weighted_uses_helper(monke
     assert delta_df.iloc[0]["hour_count"] == 24
     assert delta_df.iloc[0]["traveltime_delta_mean"] == 0.2
     assert calls == [("v1", 2, True)]
+
+
+def test_find_linkstats_artifacts_filters_by_parent_id_and_canonical_fallback(
+    monkeypatch,
+):
+    art_target = consist.Artifact(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000011"),
+        key="linkstats",
+        uri="workspace://beam/beam_output/sfbay/year-2017-iteration-2/linkstats.parquet",
+        driver="parquet",
+        run_id="run-target",
+    )
+    art_other = consist.Artifact(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000012"),
+        key="linkstats",
+        uri="workspace://beam/beam_output/sfbay/year-2017-iteration-0/linkstats.parquet",
+        driver="parquet",
+        run_id="run-other",
+    )
+
+    class _FakeTracker:
+        def query_rows(self, query):
+            sql = (
+                query.sql if isinstance(query, consist.ParameterizedSQL) else str(query)
+            )
+            if 'FROM "run"' in sql:
+                return [
+                    ("run-target", "scenario-target", 2017, 2),
+                    ("run-other", "scenario-other", 2017, 0),
+                ]
+            return []
+
+    monkeypatch.setattr(
+        "pilates.utils.consist_analysis._find_artifacts_by_key_prefix",
+        lambda *args, **kwargs: [art_target, art_other],
+    )
+
+    frame = find_linkstats_artifacts(
+        _FakeTracker(),
+        year=2017,
+        parent_id="scenario-target",
+        artifact_family=None,
+    )
+    assert len(frame) == 1
+    assert frame.iloc[0]["run_id"] == "run-target"
+    assert frame.iloc[0]["parent_run_id"] == "scenario-target"
+    assert int(frame.iloc[0]["year"]) == 2017
+    assert int(frame.iloc[0]["iteration"]) == 2

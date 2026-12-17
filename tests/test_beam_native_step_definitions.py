@@ -321,7 +321,11 @@ def test_beam_preprocess_caches_across_workspaces_and_misses_on_material_changes
     ]
 
 
-def _beam_settings(*, skim_format: str = "zarr") -> SimpleNamespace:
+def _beam_settings(
+    *,
+    skim_format: str = "zarr",
+    linkstats_format: str = "parquet",
+) -> SimpleNamespace:
     return SimpleNamespace(
         run=SimpleNamespace(
             region="test-region",
@@ -329,7 +333,10 @@ def _beam_settings(*, skim_format: str = "zarr") -> SimpleNamespace:
             models=SimpleNamespace(traffic_assignment="beam"),
         ),
         beam=SimpleNamespace(
-            artifact_formats=BeamArtifactFormatsConfig(activitysim_skims=skim_format),
+            artifact_formats=BeamArtifactFormatsConfig(
+                activitysim_skims=skim_format,
+                linkstats=linkstats_format,
+            ),
             admission=None,
         ),
     )
@@ -427,13 +434,24 @@ def test_beam_preprocess_output_paths_match_population_file_format(
     )
 
 
-def test_beam_run_output_paths_keep_linkstats_format_neutral(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("linkstats_format", "expected_filename"),
+    (
+        ("parquet", "linkstats.parquet"),
+        ("csv.gz", "linkstats.csv.gz"),
+    ),
+)
+def test_beam_run_output_paths_use_configured_linkstats_suffix(
+    tmp_path: Path,
+    linkstats_format: str,
+    expected_filename: str,
+) -> None:
     workspace = SimpleNamespace(
         get_beam_output_dir=lambda: str(tmp_path / "beam-output"),
     )
 
     outputs = _beam_run_native_output_paths(
-        settings=_beam_settings(),
+        settings=_beam_settings(linkstats_format=linkstats_format),
         state=SimpleNamespace(forecast_year=2030, iteration=1),
         workspace=workspace,
     )
@@ -445,7 +463,7 @@ def test_beam_run_output_paths_keep_linkstats_format_neutral(tmp_path: Path) -> 
         / "year-2030-iteration-1"
         / ".pilates-consist-outputs"
         / "beam_run"
-        / "linkstats"
+        / expected_filename
     )
 
 

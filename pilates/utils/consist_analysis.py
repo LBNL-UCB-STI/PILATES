@@ -451,12 +451,12 @@ def _facet_map_from_artifact_kv(
     return facet_map
 
 
-def _parent_run_map(
+def _run_metadata_map(
     tracker: Any,
     run_ids: Iterable[Any],
-) -> Dict[str, Optional[str]]:
+) -> Dict[str, tuple[Optional[str], Optional[int], Optional[int]]]:
     """
-    Resolve run_id -> parent_run_id from Consist run table when available.
+    Resolve run_id -> (parent_run_id, year, iteration) from Consist run table.
     """
     if tracker is None:
         return {}
@@ -474,7 +474,7 @@ def _parent_run_map(
     if not unique_ids:
         return {}
 
-    mapping: Dict[str, Optional[str]] = {}
+    mapping: Dict[str, tuple[Optional[str], Optional[int], Optional[int]]] = {}
     query_fn = None
     if isinstance(tracker, _QueryingRows):
         query_fn = tracker.query_rows
@@ -484,21 +484,37 @@ def _parent_run_map(
         for chunk in _chunked(unique_ids, 1000):
             try:
                 sql = (
-                    'SELECT id, parent_run_id FROM "run" WHERE id IN (SELECT UNNEST(?))'
+                    "SELECT id, parent_run_id, year, iteration "
+                    'FROM "run" WHERE id IN (SELECT UNNEST(?))'
                 )
                 rows = query_fn(ParameterizedSQL(sql, params=[chunk]))
                 for row in rows:
-                    if isinstance(row, tuple):
-                        r_id = str(row[0] or "").strip()
-                        parent = row[1]
-                    else:
+                    if not isinstance(row, tuple) or len(row) < 4:
                         continue
-                    if not r_id:
+                    r_id = str(row[0] or "").strip()
+                    if not r_id or r_id not in seen:
                         continue
-                    mapping[r_id] = str(parent).strip() if parent is not None else None
+                    parent = str(row[1]).strip() if row[1] is not None else None
+                    mapping[r_id] = (
+                        parent,
+                        _to_int_or_none(row[2]),
+                        _to_int_or_none(row[3]),
+                    )
             except Exception:
                 pass
     return mapping
+
+
+def _parent_run_map(
+    tracker: Any,
+    run_ids: Iterable[Any],
+) -> Dict[str, Optional[str]]:
+    """
+    Resolve run_id -> parent_run_id from Consist run table when available.
+    """
+    return {
+        run_id: meta[0] for run_id, meta in _run_metadata_map(tracker, run_ids).items()
+    }
 
 
 def _filter_linkstats_facet(facet: Mapping[str, Any]) -> Dict[str, Any]:
@@ -548,48 +564,51 @@ def find_linkstats_artifacts(
     *,
     year: Optional[int] = None,
     iteration: Optional[int] = None,
-    artifact_family: str = "linkstats_unmodified_phys_sim_iter_parquet",
+    parent_id: Optional[str] = None,
+    artifact_family: Optional[str] = "linkstats_unmodified_phys_sim_iter_parquet",
     namespace: str = "beam",
     limit: int = 10000,
 ) -> pd.DataFrame:
     """
     Query linkstats artifacts by indexed facet values and return a DataFrame.
     """
-    params = [f"{namespace}.artifact_family={artifact_family}"]
-    if year is not None:
-        params.append(f"{namespace}.year={year}")
-    if iteration is not None:
-        params.append(f"{namespace}.iteration={iteration}")
+    artifacts: list[Any] = []
+    if artifact_family:
+        params = [f"{namespace}.artifact_family={artifact_family}"]
+        if year is not None:
+            params.append(f"{namespace}.year={year}")
+        if iteration is not None:
+            params.append(f"{namespace}.iteration={iteration}")
 
-    artifacts = tracker.find_artifacts_by_params(
-        params=params,
-        namespace=namespace,
-        limit=limit,
-    )
+        artifacts = tracker.find_artifacts_by_params(
+            params=params,
+            namespace=namespace,
+            limit=limit,
+        )
     if not artifacts:
-        # Fallback for runs where artifact facet indexing was absent/incomplete.
+        # Fallback for runs where artifact facet indexing was absent/incomplete
+        # or when querying canonical `linkstats` outputs (artifact_family=None).
         artifacts = _find_artifacts_by_key_prefix(
             tracker, key_prefix="linkstats", limit=limit
         )
 
+    columns = [
+        "key",
+        "artifact_id",
+        "run_id",
+        "parent_run_id",
+        "header_run_id",
+        "container_uri",
+        "uri",
+        "facet_source",
+        "artifact_family",
+        "year",
+        "iteration",
+        "phys_sim_iteration",
+        "beam_sub_iteration",
+    ]
     if not artifacts:
-        return pd.DataFrame(
-            columns=[
-                "key",
-                "artifact_id",
-                "run_id",
-                "parent_run_id",
-                "header_run_id",
-                "container_uri",
-                "uri",
-                "facet_source",
-                "artifact_family",
-                "year",
-                "iteration",
-                "phys_sim_iteration",
-                "beam_sub_iteration",
-            ]
-        )
+        return pd.DataFrame(columns=columns)
 
     artifact_ids = [
         str(artifact.id)
@@ -608,7 +627,7 @@ def find_linkstats_artifacts(
         artifact_ids,
         namespace=namespace,
     )
-    parent_map = _parent_run_map(tracker, run_ids)
+    run_meta_map = _run_metadata_map(tracker, run_ids)
 
     output_rows = []
     for artifact in artifacts:
@@ -649,9 +668,25 @@ def find_linkstats_artifacts(
             if facet:
                 facet_source = "key_parse"
 
+        art_run_id = artifact.run_id if isinstance(artifact, ArtifactLike) else None
+        run_key = str(art_run_id or "").strip()
+        run_parent_id, run_year, run_iteration = run_meta_map.get(
+            run_key, (None, None, None)
+        )
+        if (
+            parent_id is not None
+            and run_parent_id != parent_id
+            and run_key != parent_id
+        ):
+            continue
+
         family = facet.get("artifact_family")
         row_year = _to_int_or_none(facet.get("year"))
+        if row_year is None:
+            row_year = run_year
         row_iteration = _to_int_or_none(facet.get("iteration"))
+        if row_iteration is None:
+            row_iteration = run_iteration
         if artifact_family and family != artifact_family:
             continue
         if year is not None and row_year is not None and row_year != int(year):
@@ -663,25 +698,27 @@ def find_linkstats_artifacts(
         ):
             continue
 
-        art_run_id = artifact.run_id if isinstance(artifact, ArtifactLike) else None
         art_uri = artifact.uri if isinstance(artifact, ArtifactLike) else None
         output_rows.append(
             {
                 "key": key,
                 "artifact_id": str(artifact_id or ""),
                 "run_id": art_run_id,
-                "parent_run_id": parent_map.get(str(art_run_id or "").strip()),
-                "header_run_id": parent_map.get(str(art_run_id or "").strip()),
+                "parent_run_id": run_parent_id,
+                "header_run_id": run_parent_id,
                 "container_uri": art_uri,
                 "uri": art_uri,
                 "facet_source": facet_source,
-                "artifact_family": facet.get("artifact_family"),
-                "year": facet.get("year"),
-                "iteration": facet.get("iteration"),
+                "artifact_family": family,
+                "year": row_year,
+                "iteration": row_iteration,
                 "phys_sim_iteration": facet.get("phys_sim_iteration"),
                 "beam_sub_iteration": facet.get("beam_sub_iteration"),
             }
         )
+
+    if not output_rows:
+        return pd.DataFrame(columns=columns)
 
     frame = pd.DataFrame(output_rows)
     for column in ("year", "iteration", "phys_sim_iteration", "beam_sub_iteration"):

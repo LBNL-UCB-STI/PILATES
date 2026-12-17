@@ -2,7 +2,7 @@ import logging
 import os
 import shutil
 import time
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 import numpy as np
 import openmatrix as omx
@@ -38,6 +38,10 @@ _TNC_TRANSFER_MEASURES = (
     "WAUX",
     "WEGR",
     "COST",
+)
+
+_STRICTLY_POSITIVE_MEASURES = frozenset(
+    {"TIME", "TOTIVT", "IVT", "DIST", "DDIST", "WDIST"}
 )
 
 _GENERIC_OMX_MEASURES = (
@@ -108,7 +112,7 @@ def _copy_single_unobserved_mode_var(
         m in var_name for m in ["_TRIPS", "_FAILURES"]
     ):
         return
-    if "TOLL" in var_name.split("_")[0]:
+    if "TOLL" in var_name.split("_")[0] and "TOLL" not in from_mode:
         return
 
     measure_name = var_name[len(from_mode) + 1 :]
@@ -711,6 +715,8 @@ def _transform_measure(
                    Returns None for other measures.
     """
     valid = ~np.isnan(input_vals)
+    if measure in _STRICTLY_POSITIVE_MEASURES:
+        valid = valid & (input_vals > 0)
     completed_mask = completed > 0
     basic_mask = valid & completed_mask
     negative = input_vals < 0
@@ -1926,28 +1932,63 @@ def _merge_non_tnc_measures_from_zarr(
     time_periods: List[str],
     completed_failed_dict_all: Dict[str, Any],
 ) -> None:
-    grouped_partial_sources = {}
+    measures_by_path: Dict[str, List[str]] = {}
     for var_name in partial_skims_ds.data_vars:
         parts = var_name.rsplit("_", 1)
-        if len(parts) == 2:
-            path, measure = parts
-            if path.startswith("TNC_") or path.startswith("RH_"):
-                continue
-            if path not in completed_failed_dict_all:
-                continue
-            grouped_partial_sources[(path, measure)] = [var_name]
+        if len(parts) != 2:
+            continue
+        path, measure = parts
+        if path.startswith("TNC_") or path.startswith("RH_"):
+            continue
+        measures_by_path.setdefault(path, []).append(measure)
 
-    for (path, measure), _var_names in grouped_partial_sources.items():
-        completed_3d, failed_3d = completed_failed_dict_all[path]
-        _merge_one_zarr_measure_from_zarr(
-            partial_skims_ds,
-            skims_ds,
-            path,
-            measure,
-            time_periods,
-            completed_3d,
-            failed_3d,
-        )
+    for path, measures in measures_by_path.items():
+        has_trips_var = f"{path}_TRIPS" in partial_skims_ds.data_vars
+        time_var = f"{path}_TIME"
+        valid_time_3d: Optional[np.ndarray] = None
+        if time_var in partial_skims_ds.data_vars:
+            time_vals = np.asarray(partial_skims_ds[time_var].values, dtype=np.float32)
+            valid_time_3d = np.isfinite(time_vals) & (time_vals > 0)
+
+        if has_trips_var and path in completed_failed_dict_all:
+            completed_3d, failed_3d = completed_failed_dict_all[path]
+            if valid_time_3d is not None:
+                completed_3d = np.where(valid_time_3d, completed_3d, 0.0)
+        elif valid_time_3d is not None:
+            logger.warning(
+                "Partial Zarr skims missing %s_TRIPS; inferring valid observations for %s from %s > 0.",
+                path,
+                path,
+                time_var,
+            )
+            completed_3d = valid_time_3d.astype(np.float32)
+            failed_3d = (
+                completed_failed_dict_all[path][1]
+                if path in completed_failed_dict_all
+                else np.zeros_like(completed_3d)
+            )
+        else:
+            logger.warning(
+                "Skipping partial Zarr path %s (measures=%s): missing %s_TRIPS and %s.",
+                path,
+                sorted(measures),
+                path,
+                time_var,
+            )
+            continue
+
+        for measure in measures:
+            if not has_trips_var and measure in ("TRIPS", "FAILURES"):
+                continue
+            _merge_one_zarr_measure_from_zarr(
+                partial_skims_ds,
+                skims_ds,
+                path,
+                measure,
+                time_periods,
+                completed_3d,
+                failed_3d,
+            )
 
 
 def _should_skip_omx_path_for_generic_merge(
@@ -2197,6 +2238,37 @@ def _close_skim_datasets(partialSkims, partial_skims_ds, skims_ds) -> None:
         skims_ds.close()
 
 
+def _resolve_unobserved_mode_skim_map(
+    settings: Any,
+    partial_skims_ds: Optional[xr.Dataset],
+    skims_ds: xr.Dataset,
+    get_setting_fn: Callable[..., Any],
+) -> Dict[str, List[str]]:
+    explicit = get_setting_fn(settings, "beam.unobserved_mode_skim_map", None)
+    if isinstance(explicit, Mapping) and explicit:
+        return dict(explicit)
+
+    legacy = get_setting_fn(settings, "beam.ridehail_path_map", None)
+    if isinstance(legacy, Mapping) and ("SOV" in legacy or "SOVTOLL" in legacy):
+        return dict(legacy)
+
+    has_partial_sovtoll = (
+        partial_skims_ds is not None
+        and "SOVTOLL_TIME" in partial_skims_ds.data_vars
+        and bool(np.any(np.asarray(partial_skims_ds["SOVTOLL_TIME"].values) > 0))
+    )
+    has_master_sovtoll = "SOVTOLL_VTOLL" in skims_ds.data_vars and bool(
+        np.any(np.asarray(skims_ds["SOVTOLL_VTOLL"].values) > 0)
+    )
+    if has_partial_sovtoll or has_master_sovtoll:
+        return {
+            "SOV": ["HOV2", "HOV3"],
+            "SOVTOLL": ["HOV2TOLL", "HOV3TOLL"],
+        }
+
+    return {"SOV": ["SOVTOLL", "HOV2", "HOV2TOLL", "HOV3", "HOV3TOLL"]}
+
+
 def _merge_beam_skims_to_zarr(
     all_skims_path,
     iteration_skims_path,
@@ -2270,10 +2342,8 @@ def _merge_beam_skims_to_zarr(
     _handle_transit_mode_availability(skims_ds, timePeriods)
 
     logger.info("Copying skims for unobserved modes based on mapping.")
-    mapping = get_setting_fn(
-        settings,
-        "beam.ridehail_path_map",
-        {"SOV": ["SOVTOLL", "HOV2", "HOV2TOLL", "HOV3", "HOV3TOLL"]},
+    mapping = _resolve_unobserved_mode_skim_map(
+        settings, partial_skims_ds, skims_ds, get_setting_fn
     )
     copy_skims_for_unobserved_modes(mapping, skims_ds)
 
