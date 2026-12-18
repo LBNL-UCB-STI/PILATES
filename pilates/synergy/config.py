@@ -47,26 +47,73 @@ class SynergyConfig(BaseModel):
         default=DEFAULT_CONFIG_DIR,
         description="Directory containing DEMOS configuration TOML files.",
     )
+
+    # Bucket 1: popdelta store
     popdelta_dir: Path | None = Field(
         default=None,
-        description="Path to popdelta ledger directory. Defaults to <workspace_dir>/popdelta_store.",
+        description="Path to popdelta store directory. Defaults to <workspace_dir>/population.",
+    )
+
+    # Bucket 2: durable checkpoints
+    checkpoints_dir: Path | None = Field(
+        default=None,
+        description="Path to durable checkpoints directory. Defaults to <workspace_dir>/checkpoints.",
+    )
+
+    # Bucket 3: human-browsable outputs
+    outputs_dir: Path | None = Field(
+        default=None,
+        description="Path to outputs directory. Defaults to <workspace_dir>/outputs.",
+    )
+    summaries_dir: Path | None = Field(
+        default=None,
+        description="Path to analysis summaries directory. Defaults to <outputs_dir>/summaries.",
+    )
+    projections_dir: Path | None = Field(
+        default=None,
+        description="Path to projection SQL snapshots directory. Defaults to <outputs_dir>/projections.",
+    )
+    registry_dir: Path | None = Field(
+        default=None,
+        description="Path to local DirectoryRegistryClient directory. Defaults to <workspace_dir>/registry.",
+    )
+
+    # Bucket 4: strictly disposable Consist cache & container scratch
+    consist_dir: Path | None = Field(
+        default=None,
+        description="Path to disposable Consist cache directory. Defaults to <workspace_dir>/.consist.",
     )
     staged_dir: Path | None = Field(
         default=None,
-        description="Path to staged Parquet inputs directory. Defaults to <workspace_dir>/data/staged.",
-    )
-    output_dir: Path | None = Field(
-        default=None,
-        description="Path to step outputs directory. Defaults to <workspace_dir>/data/output.",
+        description="Path to disposable staged Parquet inputs directory. Defaults to <consist_dir>/staged.",
     )
     runs_dir: Path | None = Field(
         default=None,
-        description="Path to Consist run logs directory. Defaults to <workspace_dir>/runs.",
+        description="Path to Consist run logs directory. Defaults to <consist_dir>/runs.",
     )
     db_path: Path | None = Field(
         default=None,
-        description="Path to Consist DuckDB provenance database. Defaults to <workspace_dir>/provenance.duckdb.",
+        description="Path to Consist DuckDB provenance database. Defaults to <consist_dir>/provenance.duckdb.",
     )
+
+    # Experiment & explicit coupling controls
+    enable_tenure: bool = Field(
+        default=True,
+        description="Whether to run polaris-tenure augmentation steps.",
+    )
+    polaris_demand_omit_facets: Tuple[str, ...] = Field(
+        default=(),
+        description="Optional Core facets explicitly omitted when projecting to POLARIS Demand.",
+    )
+    emit_polaris_demand: bool = Field(
+        default=True,
+        description="Whether to project the final population realization into Demand.sqlite.",
+    )
+    publish_local_registry: bool = Field(
+        default=True,
+        description="Whether to publish the static manifest, receipts, and alias into registry_dir.",
+    )
+
     random_seed: int = Field(
         default=100,
         description="Random seed for repeatable stochastic runs.",
@@ -84,13 +131,23 @@ class SynergyConfig(BaseModel):
     def _populate_derived_paths(self) -> SynergyConfig:
         ws = self.workspace_dir
         if self.popdelta_dir is None:
-            self.popdelta_dir = ws / "popdelta_store"
+            self.popdelta_dir = ws / "population"
+        if self.checkpoints_dir is None:
+            self.checkpoints_dir = ws / "checkpoints"
+        if self.outputs_dir is None:
+            self.outputs_dir = ws / "outputs"
+        if self.summaries_dir is None:
+            self.summaries_dir = self.outputs_dir / "summaries"
+        if self.projections_dir is None:
+            self.projections_dir = self.outputs_dir / "projections"
+        if self.registry_dir is None:
+            self.registry_dir = ws / "registry"
+        if self.consist_dir is None:
+            self.consist_dir = ws / ".consist"
         if self.staged_dir is None:
-            self.staged_dir = ws / "data" / "staged"
-        if self.output_dir is None:
-            self.output_dir = ws / "data" / "output"
+            self.staged_dir = self.consist_dir / "staged"
         if self.runs_dir is None:
-            self.runs_dir = ws / "runs"
+            self.runs_dir = self.consist_dir / "runs"
         if self.db_path is None:
-            self.db_path = ws / "provenance.duckdb"
+            self.db_path = self.consist_dir / "provenance.duckdb"
         return self

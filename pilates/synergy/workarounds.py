@@ -10,14 +10,15 @@ These helpers isolate upstream gaps and path resolution logic:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
 import importlib.util
 import json
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -32,6 +33,7 @@ EMPTY_VEHICLES = pd.DataFrame(
 REQUIRED_SYNERGY_PACKAGES: tuple[str, ...] = (
     "popdelta",
     "polaris_tenure",
+    "synergy_schema",
 )
 
 
@@ -39,7 +41,7 @@ def check_synergy_dependencies() -> None:
     """Check that optional Synergy dependencies are available.
 
     Raises:
-        ImportError: If any of popdelta, synergy_schema, or polaris_tenure is missing.
+        ImportError: If any of popdelta, polaris_tenure, or synergy_schema is missing.
     """
     missing: list[str] = []
     for pkg in REQUIRED_SYNERGY_PACKAGES:
@@ -54,6 +56,7 @@ def check_synergy_dependencies() -> None:
             "To install them into your PILATES environment from sibling clones, run:\n"
             "    pip install pandera\n"
             "    pip install -e ../popdelta\n"
+            "    pip install -e ../synergy-schema\n"
             "    pip install --no-deps -e ../polaris-tenure\n"
             "(or via requirements-synergy.txt after cloning sibling repos)"
         )
@@ -267,109 +270,51 @@ def verify_manifest_digests(
     )
 
 
-@dataclass(frozen=True)
-class FallbackTenureProjection:
-    """Lightweight projection result matching ``synergy_schema`` output fields."""
-
-    households: pd.DataFrame
-    persons: pd.DataFrame
-
-
-def project_demos_to_polaris_tenure_fallback(
-    households: Path | pd.DataFrame,
-    persons: Path | pd.DataFrame,
-    *,
-    validate: bool = True,
-) -> FallbackTenureProjection:
-    """Standalone DEMOS -> polaris-tenure projection when ``synergy-schema`` is absent."""
-    del validate
-    hh = (
-        pd.read_parquet(households)
-        if isinstance(households, (str, Path))
-        else households.copy()
+def _atomic_write_via_temp(
+    dest: Path, suffix: str, writer: Callable[[Path], None]
+) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=dest.parent, prefix=f".{dest.stem}_", suffix=suffix
     )
-    p = pd.read_parquet(persons) if isinstance(persons, (str, Path)) else persons.copy()
-    if "household_id" not in hh.columns:
-        hh = hh.reset_index(names="household_id")
-    if "person_id" not in p.columns:
-        p = p.reset_index(names="person_id")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        writer(tmp_path)
+        os.replace(tmp_path, dest)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+    return dest
 
-    p_agg = pd.DataFrame(
-        {
-            "Number_of_Children": (p["age"] < 18).groupby(p["household_id"]).sum(),
-            "Number_of_Females": (p["sex"] == 2).groupby(p["household_id"]).sum(),
-            "Number_of_Students": (p["student"] == 1).groupby(p["household_id"]).sum(),
-        }
-    )
-    hh_m = hh.merge(p_agg, on="household_id", how="left")
-    hh_out = (
-        pd.DataFrame(
-            {
-                "household_id": hh_m["household_id"],
-                "Income": hh_m["income"].fillna(0.0).astype("float64"),
-                "Housing_unit_type": np.where(
-                    hh_m["sf_detached"].astype(str) == "yes", 1, 2
-                ),
-                "Own_Home": np.where(hh_m["tenure"].astype(str) == "1", 1, 0),
-                "Number_of_Children": hh_m["Number_of_Children"]
-                .fillna(0)
-                .astype("int64"),
-                "Number_of_Females": hh_m["Number_of_Females"]
-                .fillna(0)
-                .astype("int64"),
-                "Number_of_Students": hh_m["Number_of_Students"]
-                .fillna(0)
-                .astype("int64"),
-                "time_in_home": np.maximum(
-                    hh_m["time_in_home"].fillna(0.0).astype("float64")
-                    if "time_in_home" in hh_m.columns
-                    else 0.0,
-                    0.0,
-                ),
-                "timeframe": (
-                    hh_m["timeframe"].astype("float64")
-                    if "timeframe" in hh_m.columns
-                    else 1.0
-                ),
-            }
-        )
-        .sort_values("household_id")
-        .reset_index(drop=True)
+
+def atomic_write_text(text: str, dest: Path, *, suffix: str = ".tmp") -> Path:
+    """Write UTF-8 text atomically to ``dest`` via a temp file + ``os.replace``."""
+    return _atomic_write_via_temp(
+        dest, suffix, lambda p: p.write_text(text, encoding="utf-8")
     )
 
-    primary = set(
-        p.sort_values(
-            ["household_id", "age", "person_id"], ascending=[True, False, True]
-        ).drop_duplicates("household_id")["person_id"]
+
+def atomic_write_json(payload: Mapping[str, Any], dest: Path) -> Path:
+    """Write a JSON mapping atomically to ``dest`` via a temp file + ``os.replace``."""
+    return atomic_write_text(
+        json.dumps(payload, indent=2, default=str), dest, suffix=".json.tmp"
     )
-    p_out = (
-        pd.DataFrame(
-            {
-                "person_id": p["person_id"],
-                "household_id": p["household_id"],
-                "Age": p["age"].fillna(0.0).astype("float64"),
-                "Journey_To_Work_Mode": 1,
-                "Income": p["earning"].fillna(0.0).astype("float64"),
-                "Gender": p["sex"].fillna(0.0).astype("float64"),
-                "Is_Fulltime_Worker": (p["worker"].fillna(0) == 1).astype("float64"),
-                "Telecommute_Frequency": 0,
-                "Employment_Industry_Base": 0,
-                "flexible_work": 0.0,
-                "is_primary_driver": p["person_id"].isin(primary),
-                "time_in_job": np.maximum(
-                    p["time_in_job"].fillna(0.0).astype("float64")
-                    if "time_in_job" in p.columns
-                    else 0.0,
-                    0.0,
-                ),
-                "timeframe": (
-                    p["timeframe"].astype("float64")
-                    if "timeframe" in p.columns
-                    else 1.0
-                ),
-            }
-        )
-        .sort_values("person_id")
-        .reset_index(drop=True)
+
+
+def atomic_write_parquet(df: pd.DataFrame, dest: Path) -> Path:
+    """Write a pandas DataFrame atomically to Parquet at ``dest``."""
+    return _atomic_write_via_temp(
+        dest, ".parquet.tmp", lambda p: df.to_parquet(p, index=False)
     )
-    return FallbackTenureProjection(households=hh_out, persons=p_out)
+
+
+def read_parquet_table(parquet_path: Path, id_col: str) -> pd.DataFrame:
+    """Read a Parquet table, ensuring its primary key is a regular int64 column."""
+    df = pd.read_parquet(parquet_path)
+    if id_col not in df.columns:
+        df = df.reset_index(names=id_col)
+    if df[id_col].dtype != np.int64:
+        df[id_col] = df[id_col].astype(np.int64)
+    return df

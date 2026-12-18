@@ -1,13 +1,12 @@
-"""Verification and showcase suite for PILATES Synergy (DEMOS + polaris-tenure).
+"""Verification and cold handoff validation for PILATES Synergy.
 
-Performs 7-section verification of the popdelta ledger and Consist provenance:
-1. 3-way round trip per step: raw Parquet == checkout == manifest ctd2 digests.
-2. Historical time travel: non-HEAD replay (year_2011) vs current_state.
-3. Storage efficiency benchmark for the 2-year chain.
-4. Column-projected vs full checkout latency.
-5. Direct DuckDB SQL on Parquet state + synergy-schema LinkML/Ibis projection.
-6. Population handoff summary (verified digests + producer provenance).
-7. Consist ledger inspection: runs, artifacts, manifests, spine integrity.
+Supports:
+1. ``verify_from_manifest(bundle_or_registry_path, alias=...)``: cold zero-DB
+   verification using Consist static manifests, LinkML conformance, SQLite
+   PK/FK checks, ``realization_lineage.json``, and ``transition_decomposition``.
+2. ``validate_wide_core_popdelta_store(...)``: LinkML conformance over
+   ``synergy.core.wide.v1`` ``popdelta`` commits unpacked into Core facets.
+3. ``verify_synergy_demo(...)``: local workspace & Consist ledger audit.
 """
 
 from __future__ import annotations
@@ -17,35 +16,38 @@ import json
 import sys
 import time
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 import duckdb
-import pandas as pd
-from consist import Tracker
-from consist.digest import digest_table
+import pyarrow.parquet as pq
+from consist.digest import digest_file, digest_table
+from consist.manifest import (
+    DirectoryRegistryClient,
+    LocationIndex,
+    RealizationManifest,
+    ReceiptSet,
+    resolve_location_path,
+    verify_manifest,
+)
 
 from pilates.synergy.config import SynergyConfig
-from pilates.synergy.steps import read_parquet_table
-from pilates.synergy.workarounds import (
-    delta_name_for,
-    project_demos_to_polaris_tenure_fallback,
+from pilates.synergy.lineage import validate_transition_decomposition_payload
+from pilates.synergy.popdelta_driver import (
+    PopDeltaStoreProtocol,
+    pop_to_pa_tables,
+    register_popdelta_driver,
 )
+from pilates.synergy.workarounds import delta_name_for, read_parquet_table
+
+if TYPE_CHECKING:
+    from synergy_schema.conformance.popdelta_verify import PopDeltaValidationResult
 
 try:
     from popdelta import PopulationStore
 except ImportError:
     PopulationStore = None  # type: ignore[assignment,misc]
-
-try:
-    from synergy_schema.pipeline.polaris_tenure_projection import (
-        project_demos_to_polaris_tenure,
-    )
-
-    _USING_SYNERGY_SCHEMA = True
-except ImportError:
-    project_demos_to_polaris_tenure = project_demos_to_polaris_tenure_fallback  # type: ignore[assignment]
-    _USING_SYNERGY_SCHEMA = False
 
 warnings.filterwarnings(
     "ignore",
@@ -62,6 +64,325 @@ DEFAULT_STEPS: Tuple[str, ...] = (
 )
 
 
+def validate_wide_core_popdelta_store(
+    store_dir: Path | str,
+    *,
+    delta: str | None = None,
+    reuse_from: PopDeltaValidationResult | None = None,
+    only_facets: Sequence[str] | None = None,
+) -> PopDeltaValidationResult:
+    """Delegate ``synergy.core.wide.v1`` validation to ``synergy_schema.conformance.popdelta_verify``."""
+    from synergy_schema.conformance.popdelta_verify import (
+        validate_wide_core_popdelta_store as _validate_wide_core,
+    )
+
+    return _validate_wide_core(
+        store_dir,
+        delta=delta,
+        reuse_from=reuse_from,
+        only_facets=only_facets,
+    )
+
+
+def validate_polaris_demand_sqlite(sqlite_path: Path | str) -> PopDeltaValidationResult:
+    """Validate ``Demand.sqlite`` tables and foreign keys via streaming DuckDB SQLite attach."""
+    from linkml_runtime.utils.schemaview import SchemaView
+    from synergy_schema.conformance.popdelta_verify import PopDeltaValidationResult
+    from synergy_schema.conformance.validate import (
+        ConformanceStatus,
+        RelationalCheckSummary,
+        TableConformanceSummary,
+        check_foreign_key_ibis,
+        check_ibis_table_against_class,
+    )
+    from synergy_schema.projections.core_to_polaris_demand.project import (
+        DEFAULT_POLARIS_DEMAND_SCHEMA_PATH,
+        POLARIS_DEMAND_KEY_COLUMNS,
+        POLARIS_TABLE_CLASS_MAP,
+    )
+    from synergy_schema.projections.engine import ibis_duckdb_session
+
+    resolved_sqlite = Path(sqlite_path)
+    if not resolved_sqlite.is_file():
+        raise FileNotFoundError(f"Demand.sqlite missing at {resolved_sqlite}")
+
+    schema_path = DEFAULT_POLARIS_DEMAND_SCHEMA_PATH
+    schema_digest = digest_file(schema_path)
+    sv = SchemaView(str(schema_path))
+
+    escaped = resolved_sqlite.as_posix().replace("'", "''")
+    table_summaries: dict[str, TableConformanceSummary] = {}
+    relational_checks: list[RelationalCheckSummary] = []
+
+    with ibis_duckdb_session() as ibis_con:
+        ibis_con.con.execute(f"ATTACH '{escaped}' AS sq (TYPE SQLITE, READ_ONLY);")
+        try:
+            present_tables = {
+                row[0]
+                for row in ibis_con.con.execute(
+                    "SELECT table_name FROM duckdb_tables() WHERE database_name = 'sq'"
+                ).fetchall()
+            }
+            missing = [t for t in POLARIS_TABLE_CLASS_MAP if t not in present_tables]
+            if missing:
+                raise KeyError(
+                    f"Demand.sqlite missing required table(s): {', '.join(missing)}"
+                )
+
+            ibis_tables = {
+                table_name: ibis_con.table(table_name, database="sq")
+                for table_name in POLARIS_TABLE_CLASS_MAP
+            }
+            for table_name, class_name in POLARIS_TABLE_CLASS_MAP.items():
+                table_summaries[table_name] = check_ibis_table_against_class(
+                    ibis_tables[table_name],
+                    sv=sv,
+                    artifact_label=table_name,
+                    physical_locator=f"{resolved_sqlite}#{table_name}",
+                    class_name=class_name,
+                    key_columns=list(POLARIS_DEMAND_KEY_COLUMNS[table_name]),
+                    schema_digest=schema_digest,
+                    logical_role=table_name,
+                )
+
+            for child_tbl, child_col, parent_tbl, parent_col in (
+                ("Person", "household", "Household", "household"),
+                ("Vehicle", "hhold", "Household", "household"),
+            ):
+                check_id = (
+                    f"FK_{child_tbl}_{child_col}_TO_{parent_tbl}_{parent_col}".upper()
+                )
+                relational_checks.append(
+                    check_foreign_key_ibis(
+                        ibis_tables[child_tbl],
+                        ibis_tables[parent_tbl],
+                        {child_col: parent_col},
+                        model_family="polaris_demand",
+                        check_id=check_id,
+                        description=f"{child_tbl}.{child_col} references {parent_tbl}.{parent_col}",
+                        details=f"sqlite={resolved_sqlite}",
+                    )
+                )
+        finally:
+            ibis_con.con.execute("DETACH sq;")
+
+    all_passed = all(s.passed for s in table_summaries.values()) and all(
+        c.passed for c in relational_checks
+    )
+    status: ConformanceStatus = "passed" if all_passed else "failed"
+    return PopDeltaValidationResult(
+        store_dir=resolved_sqlite,
+        delta="sqlite",
+        schema_digest=schema_digest,
+        table_summaries=table_summaries,
+        relational_checks=relational_checks,
+        status=status,
+    )
+
+
+def _resolve_manifest_bundle_inputs(
+    target: Path, alias: str
+) -> tuple[
+    RealizationManifest,
+    LocationIndex | DirectoryRegistryClient,
+    Path | None,
+    str,
+    ReceiptSet | None,
+]:
+    if (target / "aliases").is_dir() and (target / "manifests").is_dir():
+        if "/" not in alias:
+            raise ValueError(
+                f"Registry alias must be '<namespace>/<alias>', got {alias!r}"
+            )
+        namespace, alias_name = alias.split("/", 1)
+        client = DirectoryRegistryClient(target)
+        resolved = client.resolve_alias(namespace, alias_name)
+        if resolved is None:
+            raise FileNotFoundError(f"Alias {alias!r} not found in registry {target}")
+        manifest = client.get_manifest(resolved.target_digest)
+        if manifest is None:
+            raise FileNotFoundError(
+                f"Manifest {resolved.target_digest!r} missing from registry {target}"
+            )
+        receipt_tuple = client.get_receipts(manifest.canonical_digest)
+        receipts = (
+            ReceiptSet(
+                manifest_digest=manifest.canonical_digest, receipts=receipt_tuple
+            )
+            if receipt_tuple
+            else None
+        )
+        return manifest, client, None, "workspace", receipts
+
+    if (target / "manifest.json").is_file():
+        manifest_path = target / "manifest.json"
+        bundle_root = (
+            target.parents[1] if target.parent.name == "checkpoints" else target
+        )
+    else:
+        candidates = sorted(target.glob("checkpoints/y*/manifest.json"))
+        if not candidates:
+            raise FileNotFoundError(
+                f"No manifest.json found under bundle or registry path {target}"
+            )
+        manifest_path = candidates[-1]
+        bundle_root = target
+
+    manifest = RealizationManifest.load(manifest_path)
+    loc_path = manifest_path.with_name("manifest.locations.json")
+    if not loc_path.is_file():
+        raise FileNotFoundError(f"Missing locations file: {loc_path}")
+    locations = LocationIndex.load(loc_path)
+
+    rec_path = manifest_path.with_name("manifest.receipts.json")
+    receipts = ReceiptSet.load(rec_path) if rec_path.is_file() else None
+    return manifest, locations, bundle_root, "bundle", receipts
+
+
+def _resolve_role_local_path(
+    manifest: RealizationManifest,
+    loc_source: LocationIndex | DirectoryRegistryClient,
+    role: str,
+    bundle_root: Path | None,
+    current_site: str,
+) -> Path | None:
+    if role not in manifest.entries:
+        return None
+    return resolve_location_path(
+        manifest,
+        loc_source,
+        role,
+        bundle_root=bundle_root,
+        current_site=current_site,
+    )
+
+
+def _select_population_role(manifest: RealizationManifest) -> str:
+    if "population.core" in manifest.entries:
+        return "population.core"
+    return next(
+        (k for k in sorted(manifest.entries) if k.startswith("population.demos_")),
+        "population.demos_2012",
+    )
+
+
+def verify_from_manifest(
+    bundle_or_registry_path: Path | str,
+    alias: str = "demos-tenure-demo/y2012",
+) -> bool:
+    """Cold zero-DB verification of a handoff bundle or registry alias without Tracker/DuckDB."""
+    register_popdelta_driver()
+    target = Path(bundle_or_registry_path)
+    failures: list[str] = []
+
+    try:
+        manifest, loc_source, bundle_root, current_site, _receipts = (
+            _resolve_manifest_bundle_inputs(target, alias)
+        )
+    except Exception as exc:
+        print(f"Manifest resolution failed: {exc}")
+        return False
+
+    report = verify_manifest(
+        manifest,
+        loc_source,
+        current_site=current_site,
+        bundle_root=bundle_root,
+    )
+    if not report.ok:
+        failures.append(
+            "Consist verify_manifest failed: "
+            f"missing={report.missing_roles}, failed={report.failed_roles}, "
+            f"unverified={report.unverified_roles}"
+        )
+
+    pop_role = _select_population_role(manifest)
+    pop_entry = manifest.entries.get(pop_role)
+    pop_path = _resolve_role_local_path(
+        manifest, loc_source, pop_role, bundle_root, current_site
+    )
+    if pop_entry is None or pop_path is None:
+        failures.append(f"Missing local popdelta path for role {pop_role!r}")
+    else:
+        raw_member = pop_entry.parameters.get("member")
+        member_name = str(raw_member) if raw_member is not None else None
+        try:
+            pop_val = validate_wide_core_popdelta_store(pop_path, delta=member_name)
+            if pop_val.status != "passed":
+                failures.append(
+                    f"Core LinkML conformance failed for {pop_role}@{member_name}: "
+                    f"{pop_val.to_check_result().diagnostics}"
+                )
+        except Exception as exc:
+            failures.append(f"popdelta Core validation error: {exc}")
+
+    if "polaris.demand_sqlite" in manifest.entries:
+        sqlite_path = _resolve_role_local_path(
+            manifest, loc_source, "polaris.demand_sqlite", bundle_root, current_site
+        )
+        if sqlite_path is None:
+            failures.append("Missing local path for polaris.demand_sqlite")
+        else:
+            try:
+                demand_val = validate_polaris_demand_sqlite(sqlite_path)
+                if demand_val.status != "passed":
+                    failures.append(
+                        f"Demand.sqlite LinkML conformance failed: "
+                        f"{demand_val.to_check_result().diagnostics}"
+                    )
+                for req_tbl in ("Household", "Person"):
+                    summary = demand_val.table_summaries.get(req_tbl)
+                    if summary is None or summary.row_count == 0:
+                        failures.append(f"Demand.sqlite table {req_tbl!r} is empty")
+            except Exception as exc:
+                failures.append(f"Demand.sqlite validation error: {exc}")
+
+    if "lineage.realization_summary" in manifest.entries:
+        lineage_path = _resolve_role_local_path(
+            manifest,
+            loc_source,
+            "lineage.realization_summary",
+            bundle_root,
+            current_site,
+        )
+        if lineage_path is None or not lineage_path.is_file():
+            failures.append("Missing local path for lineage.realization_summary")
+        else:
+            lineage_data = json.loads(lineage_path.read_text(encoding="utf-8"))
+            if lineage_data.get("schema_version") != "synergy.lineage.v1":
+                failures.append(
+                    f"Unexpected lineage schema_version: {lineage_data.get('schema_version')!r}"
+                )
+            for req_key in ("commits", "projections", "facet_selection", "imputations"):
+                if req_key not in lineage_data:
+                    failures.append(
+                        f"realization_lineage.json missing required key {req_key!r}"
+                    )
+
+    if "analysis.transition_decomposition" in manifest.entries:
+        decomp_path = _resolve_role_local_path(
+            manifest,
+            loc_source,
+            "analysis.transition_decomposition",
+            bundle_root,
+            current_site,
+        )
+        if decomp_path is None or not decomp_path.is_file():
+            failures.append("Missing local path for analysis.transition_decomposition")
+        else:
+            decomp_data = json.loads(decomp_path.read_text(encoding="utf-8"))
+            failures.extend(validate_transition_decomposition_payload(decomp_data))
+
+    if failures:
+        print("\nCold Manifest Verification FAILED:")
+        for msg in failures:
+            print(f"  - {msg}")
+        return False
+
+    print("\nCold manifest handoff verified successfully (0 failures).")
+    return True
+
+
 def producer_run_meta(tracker: Any, run_id: str) -> Dict[str, str]:
     """1-hop lineage: delta manifest stamps the producing Consist run directly."""
     if run_id == "<unknown>":
@@ -76,34 +397,21 @@ def producer_run_meta(tracker: Any, run_id: str) -> Dict[str, str]:
 
 
 def verify_roundtrip(
-    store: Any,
+    store: PopDeltaStoreProtocol,
     output_dir: Path,
     steps: Tuple[str, ...],
     failures: List[str],
 ) -> Dict[str, Dict[str, str]]:
-    """Recomputes ctd2 digests from raw Parquet AND from play_commits(), vs manifest."""
-    print(
-        "\n=== 1. 3-way round trip per step: raw Parquet == checkout == manifest ctd2 ==="
-    )
+    """Recompute ctd2 digests from play_commits() vs delta manifest digests."""
+    del output_dir
+    print("\n=== 1. popdelta checkout == manifest ctd2 ===")
     all_digests: Dict[str, Dict[str, str]] = {}
-    deltas_path = (
-        store.deltas_path if hasattr(store, "deltas_path") else (store.path / "deltas")
-    )
+    deltas_path = store.deltas_path
 
     for logical_name in steps:
-        step_dir = output_dir / logical_name
-        p_path = step_dir / "persons.parquet"
-        hh_path = step_dir / "households.parquet"
-        if not p_path.is_file() or not hh_path.is_file():
-            print(f"  (skipped {logical_name}: {step_dir.name}/ Parquet not present)")
-            failures.append(
-                f"digest chain not verified for {logical_name}: raw Parquet absent"
-            )
-            continue
-
         delta = delta_name_for(store, logical_name)
         if delta is None:
-            failures.append(f"3-way round trip: no {logical_name} delta committed")
+            failures.append(f"round trip: no {logical_name} delta committed")
             continue
 
         manifest_file = deltas_path / delta / "manifest.json"
@@ -115,30 +423,18 @@ def verify_roundtrip(
 
         played = store.play_commits(upto=logical_name)
         digests: Dict[str, str] = {}
-        for table, id_col, raw_path in (
-            ("persons", "person_id", p_path),
-            ("households", "household_id", hh_path),
-        ):
-            raw_df = read_parquet_table(raw_path, id_col=id_col)
+        for table in ("persons", "households"):
             played_df = played.table(table)
-            d_raw = digest_table(raw_df, profile="ctd2")
             d_play = digest_table(played_df, profile="ctd2")
             d_manifest = str(meta.get(f"{table}_digest", "<missing>"))
-
-            if logical_name.startswith("tenure_"):
-                cols = [c for c in raw_df.columns if c in played_df.columns]
-                d_play_cols = digest_table(played_df[cols], profile="ctd2")
-                ok = (d_raw == d_play_cols) and (d_play == d_manifest)
-            else:
-                ok = d_raw == d_play == d_manifest
-
+            ok = d_play == d_manifest
             digests[table] = d_play
             if not ok:
                 failures.append(
-                    f"{logical_name} {table}: 3-way mismatch (raw={d_raw} checkout={d_play} manifest={d_manifest})"
+                    f"{logical_name} {table}: digest mismatch (checkout={d_play} manifest={d_manifest})"
                 )
             print(
-                f"  {logical_name:<12} {table:<11} {len(raw_df):>7,} rows  "
+                f"  {logical_name:<12} {table:<11} {len(played_df):>7,} rows  "
                 f"{'MATCH   ' if ok else 'MISMATCH'}  {d_play[:40]}..."
             )
         all_digests[logical_name] = digests
@@ -183,79 +479,20 @@ def time_travel(
     print(
         f"  play_commits(upto=year_2011):     persons {d_2011[:44]}...  <= HISTORICAL"
     )
-    n_2011, n_end = len(replay_2011.table("persons")), len(replay_end.table("persons"))
-    print(
-        f"  row drift 2011 -> 2012: persons {n_2011:,} -> {n_end:,} ({n_end - n_2011:+,})"
-    )
-
-
-def storage_benchmark(
-    store: Any,
-    output_dir: Path,
-    steps: Tuple[str, ...],
-    failures: List[str],
-) -> None:
-    """Evaluate on-disk footprint across raw Parquet outputs and popdelta deltas."""
-    print("\n=== 3. popdelta Parquet storage efficiency (2-year chain) ===")
-    mb = 1024 * 1024
-    raw_pq_size = 0.0
-    for step_name in steps:
-        for t in ("persons", "households"):
-            f = output_dir / step_name / f"{t}.parquet"
-            if f.is_file():
-                raw_pq_size += f.stat().st_size / mb
-
-    if raw_pq_size == 0.0:
-        failures.append("storage benchmark: no yearly Parquet outputs present")
-        return
-
-    curr_path = (
-        store.current_state_path
-        if hasattr(store, "current_state_path")
-        else (store.path / "current_state")
-    )
-    total_curr = 0.0
-    for t in ("households", "persons"):
-        pf = curr_path / f"{t}.parquet"
-        if pf.is_file():
-            total_curr += pf.stat().st_size / mb
-
-    deltas_path = (
-        store.deltas_path if hasattr(store, "deltas_path") else (store.path / "deltas")
-    )
-    delta_sizes: dict[str, float] = {}
-    for name in store.delta_names():
-        if (deltas_path / name / "manifest.json").is_file():
-            delta_sizes[name] = (
-                sum(f.stat().st_size for f in (deltas_path / name).rglob("*.parquet"))
-                / mb
-            )
-
-    ledger_total = total_curr + sum(delta_sizes.values())
-    print(f"  Step Parquet outputs (year + tenure):         {raw_pq_size:8.2f} MB")
-    print(f"  Full Parquet state (current_state/):          {total_curr:8.2f} MB")
-    for name, size in sorted(delta_sizes.items()):
-        print(f"  {name:<18} delta dir: {size:8.2f} MB")
-    print(f"  Entire ledger (state + every delta):          {ledger_total:8.2f} MB")
 
 
 def checkout_latency(store: Any) -> None:
     """Measure column-projected vs full play_commits checkout speed."""
     print(
-        "\n=== 4. Column-projected vs full play_commits() checkout (historical year_2011) ==="
+        "\n=== 3. Column-projected vs full play_commits() checkout (historical year_2011) ==="
     )
-    curr_path = (
-        store.current_state_path
-        if hasattr(store, "current_state_path")
-        else (store.path / "current_state")
-    )
-    p_file = curr_path / "persons.parquet"
+    p_file = store.current_state_path / "persons.parquet"
     if not p_file.is_file():
         print("  (skipped: current_state/persons.parquet not found)")
         return
 
     proj_cols = ["person_id", "age", "household_id"]
-    n_cols = len(pd.read_parquet(p_file).columns)
+    n_cols = len(pq.read_schema(p_file).names)
     t0 = time.perf_counter()
     proj = store.play_commits(upto="year_2011", columns={"persons": proj_cols})
     t_proj = (time.perf_counter() - t0) * 1000
@@ -271,61 +508,60 @@ def checkout_latency(store: Any) -> None:
 
 
 def duckdb_sql_and_translation_benchmark(store: Any) -> None:
-    """Run direct SQL on popdelta state and measure LinkML projection speed."""
-    print(
-        "\n=== 5. Direct DuckDB SQL + schema translation benchmark (HEAD = tenure_2012) ==="
-    )
-    curr_path = (
-        store.current_state_path
-        if hasattr(store, "current_state_path")
-        else (store.path / "current_state")
-    )
-    hh_pq = curr_path / "households.parquet"
-    p_pq = curr_path / "persons.parquet"
-
+    """Run direct SQL on popdelta state and measure LinkML Core->Tenure projection speed."""
+    print("\n=== 4. Direct DuckDB SQL + schema translation benchmark ===")
+    hh_pq = store.current_state_path / "households.parquet"
+    p_pq = store.current_state_path / "persons.parquet"
     if not hh_pq.is_file() or not p_pq.is_file():
         print("  (skipped: Parquet files not present in current_state/)")
         return
 
-    stats = duckdb.execute(
-        """
-        SELECT
-            COUNT(*) AS total_hh,
-            COUNT(*) FILTER (WHERE time_in_home = 0.0) AS reset_hh,
-            ROUND(AVG(time_in_home), 2) AS avg_time_in_home
-        FROM read_parquet(?)
-        """,
-        [str(hh_pq)],
-    ).df()
+    hh_cols = set(pq.read_schema(hh_pq).names)
+    if "time_in_home" in hh_cols:
+        stats = duckdb.execute(
+            """
+            SELECT
+                COUNT(*) AS total_hh,
+                COUNT(*) FILTER (WHERE time_in_home = 0.0) AS reset_hh,
+                ROUND(AVG(time_in_home), 2) AS avg_time_in_home
+            FROM read_parquet(?)
+            """,
+            [str(hh_pq)],
+        ).df()
+    else:
+        stats = duckdb.execute(
+            "SELECT COUNT(*) AS total_hh FROM read_parquet(?)",
+            [str(hh_pq)],
+        ).df()
     print(stats.to_string(index=False))
 
-    if project_demos_to_polaris_tenure is not None:
-        t0 = time.perf_counter()
-        proj = project_demos_to_polaris_tenure(hh_pq, p_pq, validate=True)
-        translate_ms = (time.perf_counter() - t0) * 1000.0
-        label = (
-            "synergy-schema Ibis+LinkML projection"
-            if _USING_SYNERGY_SCHEMA
-            else "Fallback DEMOS->polaris-tenure projection"
-        )
-        print(
-            f"  {label} ({len(proj.households):,} HH, {len(proj.persons):,} P): "
-            f"{translate_ms:.1f} ms"
-        )
+    from synergy_schema.projections.core_to_polaris_tenure.project import (
+        materialize_core_to_polaris_tenure_tables,
+    )
+    from synergy_schema.projections.engine import unpack_wide_to_core_facets
+
+    t0 = time.perf_counter()
+    head = store.read()
+    hh_pa, p_pa, veh_pa = pop_to_pa_tables(head)
+    facets, _ = unpack_wide_to_core_facets(hh_pa, p_pa, veh_pa)
+    proj = materialize_core_to_polaris_tenure_tables(facets)
+    translate_ms = (time.perf_counter() - t0) * 1000.0
+    print(
+        f"  synergy-schema Core->Tenure projection ({proj.households.num_rows:,} HH, "
+        f"{proj.persons.num_rows:,} P): {translate_ms:.1f} ms"
+    )
 
 
 def handoff_contract(
-    store: Any,
+    store: PopDeltaStoreProtocol,
     tracker: Any,
     steps: Tuple[str, ...],
     digests_by_step: Dict[str, Dict[str, str]],
     failures: List[str],
 ) -> None:
     """Validate delta manifests stamp the producing Consist run and match digests."""
-    print("\n=== 6. Population handoff summary (per step) ===")
-    deltas_path = (
-        store.deltas_path if hasattr(store, "deltas_path") else (store.path / "deltas")
-    )
+    print("\n=== 5. Population handoff summary (per step) ===")
+    deltas_path = store.deltas_path
 
     for logical_name in steps:
         delta = delta_name_for(store, logical_name)
@@ -350,15 +586,14 @@ def handoff_contract(
             )
 
         print(f"  {logical_name}:")
-        print(f"    Store / Commit:    popdelta_store @ {delta}")
+        print(f"    Store / Commit:    population @ {delta}")
         print(f"    Persons (ctd2):    {digests.get('persons', '?')}")
         print(f"    Households (ctd2): {digests.get('households', '?')}")
         print(f"    Producer Run:      {prov['run_id']} ({prov['executor']})")
-    print("  Profile Version:   ctd2:sha256")
 
 
 def spine_integrity(
-    store: Any,
+    store: PopDeltaStoreProtocol,
     staged_root: Path,
     failures: List[str],
     check_pairs: Tuple[Tuple[int, str], ...] = (
@@ -366,11 +601,9 @@ def spine_integrity(
         (2011, "tenure_2011"),
     ),
 ) -> None:
-    """Verify each staged DEMOS input exactly matches the ledger commit it was staged from."""
-    print("\n  Staged inputs match ledger commits:")
-    deltas_path = (
-        store.deltas_path if hasattr(store, "deltas_path") else (store.path / "deltas")
-    )
+    """Verify staged DEMOS inputs match expected digests when present."""
+    print("\n  Staged inputs match reference commits:")
+    deltas_path = store.deltas_path
 
     for base_year, prev_delta in check_pairs:
         staged_dir = staged_root / f"pop_{base_year}"
@@ -406,19 +639,17 @@ def spine_integrity(
                 f"spine integrity: staged pop_{base_year}/ != {prev_delta} state"
             )
         print(
-            f"    pop_{base_year}/ == {prev_delta:<16} {'MATCH' if ok else 'MISMATCH'}  "
-            f"(consumed as input by the {base_year} -> {base_year + 1} run)"
+            f"    pop_{base_year}/ == {prev_delta:<16} {'MATCH' if ok else 'MISMATCH'}"
         )
 
 
 def show_consist_ledger(
     tracker: Any,
-    store: Any,
-    staged_root: Path,
+    store: PopDeltaStoreProtocol,
     failures: List[str],
 ) -> None:
     """Print Consist run list, output artifacts, and manifest-to-run linkage."""
-    print("\n=== 7. Consist ledger: runs, artifacts, linkage ===")
+    print("\n=== 6. Consist ledger: runs, artifacts, linkage ===")
     try:
         runs = sorted(tracker.find_runs(), key=lambda r: r.started_at or r.created_at)
     except Exception:
@@ -432,19 +663,8 @@ def show_consist_ledger(
         )
         print(f"  {run.id:<36} {run.model_name:<24} {run.status}{cache_bit}")
 
-    print("\n  Tracked output artifacts:")
-    for run in runs:
-        try:
-            art_map = tracker.get_artifacts_for_run(run.id).outputs
-            for key, art in art_map.items():
-                print(f"    {key:<14} {art.uri}  {str(art.digest)[:40]}...")
-        except Exception:
-            pass
-
     print("\n  Delta manifests <-> ledger linkage:")
-    deltas_path = (
-        store.deltas_path if hasattr(store, "deltas_path") else (store.path / "deltas")
-    )
+    deltas_path = store.deltas_path
     for name in store.delta_names():
         manifest_file = deltas_path / name / "manifest.json"
         if not manifest_file.is_file():
@@ -459,22 +679,14 @@ def show_consist_ledger(
             failures.append(f"{name}: Consist run '{run_id}' not found in ledger")
         print(f"    {name:<18} -> {run_id:<36} {'ok' if found else 'MISSING'}")
 
-    spine_integrity(store, staged_root, failures)
-
 
 def verify_synergy_demo(
     workspace_dir: Path | str | None = None,
     config: SynergyConfig | None = None,
 ) -> bool:
-    """Run all 7 verification sections on a completed Synergy demo workspace.
+    """Run workspace, ledger, and cold manifest verification on a completed Synergy workspace."""
+    from consist import Tracker
 
-    Args:
-        workspace_dir: Target workspace directory to verify.
-        config: Optional SynergyConfig.
-
-    Returns:
-        True if all checks passed, False otherwise.
-    """
     if config is not None:
         cfg = config
     elif workspace_dir is not None:
@@ -482,7 +694,12 @@ def verify_synergy_demo(
     else:
         cfg = SynergyConfig()
 
-    popdelta_dir = cfg.popdelta_dir or (cfg.workspace_dir / "popdelta_store")
+    popdelta_dir = cfg.popdelta_dir
+    assert popdelta_dir is not None
+    assert cfg.runs_dir is not None
+    assert cfg.db_path is not None
+    assert cfg.outputs_dir is not None
+
     if not popdelta_dir.is_dir() or not (popdelta_dir / "store.json").is_file():
         print(f"Error: popdelta store not found at {popdelta_dir}")
         return False
@@ -491,22 +708,32 @@ def verify_synergy_demo(
         print("Error: popdelta package is not installed.")
         return False
 
+    register_popdelta_driver()
     store = PopulationStore(popdelta_dir)
-    tracker = Tracker(
-        run_dir=cfg.runs_dir or (cfg.workspace_dir / "runs"),
-        db_path=str(cfg.db_path or (cfg.workspace_dir / "provenance.duckdb")),
-    )
-    output_dir = cfg.output_dir or (cfg.workspace_dir / "data" / "output")
-    staged_root = cfg.staged_dir or (cfg.workspace_dir / "data" / "staged")
+
+    if cfg.enable_tenure:
+        steps: Tuple[str, ...] = tuple(
+            step
+            for step in ("tenure_2010",)
+            + tuple(
+                s for _, fy in cfg.year_chain for s in (f"year_{fy}", f"tenure_{fy}")
+            )
+        )
+    else:
+        steps = tuple(f"year_{fy}" for _, fy in cfg.year_chain)
 
     failures: List[str] = []
-    digests = verify_roundtrip(store, output_dir, DEFAULT_STEPS, failures)
-    time_travel(store, digests, failures)
-    storage_benchmark(store, output_dir, DEFAULT_STEPS, failures)
+    digests = verify_roundtrip(store, cfg.outputs_dir, steps, failures)
+    if cfg.enable_tenure and "year_2011" in digests and "tenure_2012" in digests:
+        time_travel(store, digests, failures)
     checkout_latency(store)
     duckdb_sql_and_translation_benchmark(store)
-    handoff_contract(store, tracker, DEFAULT_STEPS, digests, failures)
-    show_consist_ledger(tracker, store, staged_root, failures)
+    with Tracker(run_dir=cfg.runs_dir, db_path=str(cfg.db_path)) as tracker:
+        handoff_contract(store, tracker, steps, digests, failures)
+        show_consist_ledger(tracker, store, failures)
+
+    if not verify_from_manifest(cfg.workspace_dir):
+        failures.append("Cold manifest verification failed.")
 
     if failures:
         print("\nVerification FAILED:")
@@ -526,10 +753,24 @@ def main() -> None:
         "--workspace",
         type=Path,
         default=Path.cwd() / "synergy_workspace",
-        help="Workspace directory to verify",
+        help="Workspace directory or cold bundle / registry path to verify",
+    )
+    parser.add_argument(
+        "--cold-manifest",
+        action="store_true",
+        help="Run zero-DB cold manifest verification only",
+    )
+    parser.add_argument(
+        "--alias",
+        default="demos-tenure-demo/y2012",
+        help="Registry alias to resolve when verifying a local registry directory",
     )
     args = parser.parse_args()
-    success = verify_synergy_demo(workspace_dir=args.workspace)
+    success = (
+        verify_from_manifest(args.workspace, alias=args.alias)
+        if args.cold_manifest
+        else verify_synergy_demo(workspace_dir=args.workspace)
+    )
     sys.exit(0 if success else 1)
 
 
