@@ -16,6 +16,7 @@ from pilates.synergy.workarounds import (
 
 DEFAULT_CONFIG_DIR = Path(__file__).parent / "config"
 DEFAULT_YEAR_CHAIN: Tuple[Tuple[int, int], ...] = ((2010, 2011), (2011, 2012))
+DEFAULT_DEMOS_IMAGE = "zaneedell/demos@sha256:83bba794247a37f2f246b219608dc8450373c646d9bd6adfcf9d2f70b91d42b2"
 
 
 class SynergyConfig(BaseModel):
@@ -30,10 +31,8 @@ class SynergyConfig(BaseModel):
         description="Path to DEMOS input data (e.g. small_example containing small_example_tables.h5).",
     )
     demos_image: str = Field(
-        default_factory=lambda: os.environ.get(
-            "DEMOS_IMAGE", "zaneedell/demos:parquet-io"
-        ),
-        description="Docker image used to execute containerized DEMOS steps.",
+        default_factory=lambda: os.environ.get("DEMOS_IMAGE", DEFAULT_DEMOS_IMAGE),
+        description="Immutable Docker image digest (or DEMOS_IMAGE override) used to execute containerized DEMOS steps.",
     )
     demos_code_dir: Path = Field(
         default_factory=lambda: resolve_demos_code_dir(require_exists=False),
@@ -103,7 +102,12 @@ class SynergyConfig(BaseModel):
     )
     polaris_demand_omit_facets: Tuple[str, ...] = Field(
         default=(),
-        description="Optional Core facets explicitly omitted when projecting to POLARIS Demand.",
+        description=(
+            "Optional Core facets omitted when projecting to POLARIS Demand "
+            "(cleanly supports optional 'vehicles'; 'household_dwelling' and "
+            "'person_employment' also carry required Demand attributes, so use "
+            "enable_tenure=False to isolate tenure-only departure)."
+        ),
     )
     emit_polaris_demand: bool = Field(
         default=True,

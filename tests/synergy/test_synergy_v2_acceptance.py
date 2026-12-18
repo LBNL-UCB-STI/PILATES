@@ -546,3 +546,19 @@ def test_verify_from_manifest_never_imports_tracker(
 
     monkeypatch.setattr(consist, "Tracker", _forbid_tracker)
     assert verify_from_manifest(cold_dir) is True
+
+
+def test_three_way_noninterference_script_mock(tmp_path: Path) -> None:
+    import sys
+
+    scripts_dir = Path(__file__).resolve().parents[2] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from synergy_noninterference_check import run_noninterference_check
+
+    out_dir = tmp_path / "noninterference_out"
+    report = run_noninterference_check(out_dir, mock=True)
+    assert report["noninterference_verified"] is True
+    assert report["tenure_coupling_reaches_demand_sqlite"] is True
+    assert (out_dir / "noninterference_comparison.json").is_file()
+    assert (out_dir / "noninterference_comparison.md").is_file()

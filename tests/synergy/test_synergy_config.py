@@ -174,6 +174,7 @@ def test_synergy_config_paths(tmp_path: Path) -> None:
     assert config.emit_polaris_demand is True
     assert config.publish_local_registry is True
     assert config.year_chain == ((2010, 2011), (2011, 2012))
+    assert "@sha256:" in config.demos_image
 
 
 def test_check_synergy_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:

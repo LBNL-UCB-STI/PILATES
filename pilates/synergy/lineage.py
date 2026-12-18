@@ -548,6 +548,7 @@ def build_transition_decomposition(
     caveats = [
         f"> **Scope:** {CONFORMANCE_SCOPE_NOTE}",
         "> **Verification source:** Rendered from manifest-verified `transition_decomposition_2010_2012.json`.",
+        "> **Departure boundary:** `vehicles` is an optional Core facet for `core_to_polaris_demand`; `time_in_home` and `time_in_job` share `household_dwelling` and `person_employment` with required Demand attributes (`tenure`, `housing_unit_type`, `employment_status`), so tenure-only departure is controlled via `enable_tenure=False` rather than `omit_facets`.",
     ]
     if demand_imp:
         caveats.append(
