@@ -411,14 +411,14 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
         demos_val = validate_wide_core_popdelta_store(
             popdelta_dir, delta=demos_delta_target
         )
-        validation_targets: list[tuple[str, Path, Any]] = [
-            (demos_role, popdelta_dir, demos_val),
+        validation_targets: list[tuple[str, str, Any]] = [
+            (demos_role, "population", demos_val),
         ]
         if "population.core" in manifest.entries:
             validation_targets.append(
                 (
                     "population.core",
-                    popdelta_dir,
+                    "population",
                     validate_wide_core_popdelta_store(
                         popdelta_dir,
                         delta=f"tenure_{final_year}",
@@ -431,29 +431,39 @@ def run_synergy_workflow(config: SynergyConfig | None = None) -> Path:
             validation_targets.append(
                 (
                     "polaris.demand_sqlite",
-                    demand_sqlite_path,
+                    f"checkpoints/y{final_year}/Demand.sqlite",
                     validate_polaris_demand_sqlite(demand_sqlite_path),
                 )
             )
 
-        synergy_receipts = [
-            ValidationReceipt(
-                role=role,
-                kind=manifest.entries[role].kind,
-                digest=manifest.entries[role].digest,
-                ok=(val_res.status == "passed"),
-                verifier="synergy_schema.conformance",
-                location_checked=str(loc_path),
-                details=val_res.to_receipt_details(digest_profile="ctd2"),
+        synergy_receipts: list[ValidationReceipt] = []
+        for role, rel_location, val_res in validation_targets:
+            details = dict(val_res.to_receipt_details(digest_profile="ctd2"))
+            details["store_dir"] = rel_location
+            synergy_receipts.append(
+                ValidationReceipt(
+                    role=role,
+                    kind=manifest.entries[role].kind,
+                    digest=manifest.entries[role].digest,
+                    ok=(val_res.status == "passed"),
+                    verifier="synergy_schema.conformance",
+                    location_checked=rel_location,
+                    details=details,
+                )
             )
-            for role, loc_path, val_res in validation_targets
-        ]
 
         receipt_set = ReceiptSet(
             manifest_digest=manifest.canonical_digest,
             receipts=(*report.receipts, *synergy_receipts),
         )
         receipt_set.save(receipts_path)
+
+        failed_domain = [r.role for r in synergy_receipts if not r.ok]
+        if failed_domain:
+            raise RuntimeError(
+                f"Domain conformance failed for role(s) {failed_domain}; "
+                "refusing to publish approved alias."
+            )
 
         if cfg.publish_local_registry:
             reg_records: list[ByteLocationRecord] = [

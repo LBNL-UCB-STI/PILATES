@@ -100,6 +100,11 @@ def build_realization_lineage(
         raw_seed = run_cfg.get("random_seed")
         raw_image = run_cfg.get("demos_image")
         raw_tables = raw_manifest.get("tables", {})
+        logical_digests = {
+            tbl: str(meta[f"{tbl}_digest"])
+            for tbl in ("persons", "households")
+            if f"{tbl}_digest" in meta
+        }
         commits.append(
             {
                 "delta_name": delta_name,
@@ -110,6 +115,7 @@ def build_realization_lineage(
                 "random_seed": int(raw_seed)
                 if isinstance(raw_seed, (int, float))
                 else None,
+                "logical_digests": logical_digests,
                 "popdelta_table_ops": _extract_table_ops(
                     raw_tables if isinstance(raw_tables, Mapping) else {}
                 ),
@@ -119,6 +125,7 @@ def build_realization_lineage(
     projections: dict[str, Any] = {}
     facet_selection: dict[str, Any] = {}
     imputations: dict[str, Any] = {}
+    demand_sqlite_table_digests: dict[str, str] = {}
 
     demos_diags = sorted(diagnostics_dir.glob("demos_*.json"))
     if demos_diags:
@@ -144,6 +151,13 @@ def build_realization_lineage(
             facet_selection = dict(demand_diag["facet_selection"])
         if isinstance(demand_diag.get("imputations"), Mapping):
             imputations = dict(demand_diag["imputations"])
+        sqlite_summary = demand_diag.get("sqlite_summary")
+        if isinstance(sqlite_summary, Mapping) and isinstance(
+            sqlite_summary.get("digests"), Mapping
+        ):
+            demand_sqlite_table_digests = {
+                str(k): str(v) for k, v in sqlite_summary["digests"].items()
+            }
 
     lineage_payload: dict[str, Any] = {
         "schema_version": "synergy.lineage.v1",
@@ -154,6 +168,7 @@ def build_realization_lineage(
         "projections": projections,
         "facet_selection": facet_selection,
         "imputations": imputations,
+        "demand_sqlite_table_digests": demand_sqlite_table_digests,
         "conformance_scope_note": CONFORMANCE_SCOPE_NOTE,
     }
     return atomic_write_json(lineage_payload, out_path)
@@ -472,10 +487,12 @@ def build_transition_decomposition(
                     notes,
                 )
 
+    demand_imp: dict[str, Any] = {}
     demand_diag_path = diagnostics_dir / "polaris_demand.json"
     if demand_diag_path.is_file():
         demand_diag = json.loads(demand_diag_path.read_text(encoding="utf-8"))
         imp = demand_diag.get("imputations", {})
+        demand_imp = dict(imp) if isinstance(imp, Mapping) else {}
         demand_hh = int(demand_diag.get("total_households", 0) or 0)
         demand_workers = int(demand_diag.get("total_workers", 0) or 0)
         final_year = rows[-1]["year"] if rows else "final"
@@ -528,8 +545,21 @@ def build_transition_decomposition(
             "Transition decomposition accounting failed:\n" + "\n".join(errors)
         )
 
+    caveats = [
+        f"> **Scope:** {CONFORMANCE_SCOPE_NOTE}",
+        "> **Verification source:** Rendered from manifest-verified `transition_decomposition_2010_2012.json`.",
+    ]
+    if demand_imp:
+        caveats.append(
+            "> **Demand boundary defaults:** "
+            f"`vehicles_facet_empty={demand_imp.get('vehicles_facet_empty')}`, "
+            f"`defaulted_location_hh_count={demand_imp.get('defaulted_location_hh_count', 0)}`."
+        )
+
     md_lines = [
         "# Longitudinal Transition Decomposition (2010-2012)",
+        "",
+        *caveats,
         "",
         "| Year | Domain | Transition Category | Eligible Count | Observed Count | Evidence Kind | Notes |",
         "| :--- | :--- | :--- | ---: | ---: | :--- | :--- |",

@@ -375,11 +375,12 @@ def test_cold_handoff_without_consist_db(
         verify_from_manifest(ws / "registry", alias="demos-tenure-demo/y2012") is True
     )
 
-    receipts = json.loads(
-        (cold_dir / "checkpoints" / "y2012" / "manifest.receipts.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    receipts_raw = (
+        cold_dir / "checkpoints" / "y2012" / "manifest.receipts.json"
+    ).read_text(encoding="utf-8")
+    assert str(ws) not in receipts_raw
+    assert "/Users/" not in receipts_raw
+    receipts = json.loads(receipts_raw)
     verifiers = {r["verifier"] for r in receipts["receipts"]}
     assert "consist.builtin" in verifiers
     assert "synergy_schema.conformance" in verifiers
@@ -392,10 +393,19 @@ def test_cold_handoff_without_consist_db(
     assert lineage["schema_version"] == "synergy.lineage.v1"
     assert lineage["packing_profile"] == "synergy.core.wide.v1"
     assert len(lineage["commits"]) == 6
+    for commit in lineage["commits"]:
+        assert commit["logical_digests"]["persons"].startswith("ctd2:")
+        assert commit["logical_digests"]["households"].startswith("ctd2:")
     assert set(lineage["projections"].keys()) == {
         "demos_to_core",
         "core_to_polaris_tenure",
         "core_to_polaris_demand",
+    }
+    assert lineage["projections"]["demos_to_core"]["implementation_version"] == "0.1.0"
+    assert set(lineage["demand_sqlite_table_digests"].keys()) == {
+        "Household",
+        "Person",
+        "Vehicle",
     }
 
 
@@ -437,6 +447,8 @@ def test_transition_decomposition_accounting(
     assert all(row["eligible_count"] > 0 for row in hh_hazard_rows)
 
     md_text = md_path.read_text(encoding="utf-8")
+    assert "> **Scope:**" in md_text
+    assert "> **Demand boundary defaults:**" in md_text
     assert "| Year | Domain | Transition Category |" in md_text
 
 

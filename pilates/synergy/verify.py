@@ -257,15 +257,6 @@ def _resolve_role_local_path(
     )
 
 
-def _select_population_role(manifest: RealizationManifest) -> str:
-    if "population.core" in manifest.entries:
-        return "population.core"
-    return next(
-        (k for k in sorted(manifest.entries) if k.startswith("population.demos_")),
-        "population.demos_2012",
-    )
-
-
 def verify_from_manifest(
     bundle_or_registry_path: Path | str,
     alias: str = "demos-tenure-demo/y2012",
@@ -296,25 +287,78 @@ def verify_from_manifest(
             f"unverified={report.unverified_roles}"
         )
 
-    pop_role = _select_population_role(manifest)
-    pop_entry = manifest.entries.get(pop_role)
-    pop_path = _resolve_role_local_path(
-        manifest, loc_source, pop_role, bundle_root, current_site
+    demos_role = next(
+        (k for k in sorted(manifest.entries) if k.startswith("population.demos_")),
+        None,
     )
-    if pop_entry is None or pop_path is None:
-        failures.append(f"Missing local popdelta path for role {pop_role!r}")
-    else:
-        raw_member = pop_entry.parameters.get("member")
-        member_name = str(raw_member) if raw_member is not None else None
-        try:
-            pop_val = validate_wide_core_popdelta_store(pop_path, delta=member_name)
-            if pop_val.status != "passed":
-                failures.append(
-                    f"Core LinkML conformance failed for {pop_role}@{member_name}: "
-                    f"{pop_val.to_check_result().diagnostics}"
+    demos_val: PopDeltaValidationResult | None = None
+    demos_path: Path | None = None
+    validated_pop_roles: list[str] = []
+
+    if demos_role is not None:
+        demos_entry = manifest.entries[demos_role]
+        demos_path = _resolve_role_local_path(
+            manifest, loc_source, demos_role, bundle_root, current_site
+        )
+        if demos_path is None:
+            failures.append(f"Missing local popdelta path for role {demos_role!r}")
+        else:
+            raw_member = demos_entry.parameters.get("member")
+            member_name = str(raw_member) if raw_member is not None else None
+            try:
+                demos_val = validate_wide_core_popdelta_store(
+                    demos_path, delta=member_name
                 )
-        except Exception as exc:
-            failures.append(f"popdelta Core validation error: {exc}")
+                if demos_val.status != "passed":
+                    failures.append(
+                        f"Core LinkML conformance failed for {demos_role}@{member_name}: "
+                        f"{demos_val.to_check_result().diagnostics}"
+                    )
+                else:
+                    validated_pop_roles.append(demos_role)
+            except Exception as exc:
+                failures.append(f"popdelta Core validation error ({demos_role}): {exc}")
+
+    if "population.core" in manifest.entries:
+        core_entry = manifest.entries["population.core"]
+        core_path = _resolve_role_local_path(
+            manifest, loc_source, "population.core", bundle_root, current_site
+        )
+        if core_path is None:
+            failures.append("Missing local popdelta path for role 'population.core'")
+        else:
+            raw_member = core_entry.parameters.get("member")
+            member_name = str(raw_member) if raw_member is not None else None
+            can_reuse = (
+                demos_val is not None
+                and demos_val.status == "passed"
+                and demos_path == core_path
+            )
+            try:
+                core_val = validate_wide_core_popdelta_store(
+                    core_path,
+                    delta=member_name,
+                    reuse_from=demos_val if can_reuse else None,
+                    only_facets=(
+                        ("household_dwelling", "person_employment")
+                        if can_reuse
+                        else None
+                    ),
+                )
+                if core_val.status != "passed":
+                    failures.append(
+                        f"Core LinkML conformance failed for population.core@{member_name}: "
+                        f"{core_val.to_check_result().diagnostics}"
+                    )
+                else:
+                    validated_pop_roles.append("population.core")
+            except Exception as exc:
+                failures.append(
+                    f"popdelta Core validation error (population.core): {exc}"
+                )
+
+    if demos_role is None and "population.core" not in manifest.entries:
+        failures.append("Manifest declares no population role to validate.")
 
     if "polaris.demand_sqlite" in manifest.entries:
         sqlite_path = _resolve_role_local_path(
@@ -380,6 +424,16 @@ def verify_from_manifest(
         return False
 
     print("\nCold manifest handoff verified successfully (0 failures).")
+    print(
+        f"  Integrity verified:      PASS ({len(report.checked_roles)} declared role(s))"
+    )
+    schema_roles = [*validated_pop_roles]
+    if "polaris.demand_sqlite" in manifest.entries:
+        schema_roles.append("polaris.demand_sqlite")
+    print(f"  Schema conformant:       PASS ({', '.join(schema_roles)})")
+    print(
+        "  Application suitability: NOT ASSESSED (regional suitability remains the consumer institution's decision)"
+    )
     return True
 
 
