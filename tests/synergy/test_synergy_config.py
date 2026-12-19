@@ -159,12 +159,22 @@ def test_synergy_config_paths(tmp_path: Path) -> None:
     config = SynergyConfig(workspace_dir=ws)
 
     assert config.workspace_dir == ws
-    assert config.popdelta_dir == ws / "popdelta_store"
-    assert config.staged_dir == ws / "data" / "staged"
-    assert config.output_dir == ws / "data" / "output"
-    assert config.runs_dir == ws / "runs"
-    assert config.db_path == ws / "provenance.duckdb"
+    assert config.popdelta_dir == ws / "population"
+    assert config.checkpoints_dir == ws / "checkpoints"
+    assert config.outputs_dir == ws / "outputs"
+    assert config.summaries_dir == ws / "outputs" / "summaries"
+    assert config.projections_dir == ws / "outputs" / "projections"
+    assert config.registry_dir == ws / "registry"
+    assert config.consist_dir == ws / ".consist"
+    assert config.staged_dir == ws / ".consist" / "staged"
+    assert config.runs_dir == ws / ".consist" / "runs"
+    assert config.db_path == ws / ".consist" / "provenance.duckdb"
+    assert config.enable_tenure is True
+    assert config.polaris_demand_omit_facets == ()
+    assert config.emit_polaris_demand is True
+    assert config.publish_local_registry is True
     assert config.year_chain == ((2010, 2011), (2011, 2012))
+    assert "@sha256:" in config.demos_image
 
 
 def test_check_synergy_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:

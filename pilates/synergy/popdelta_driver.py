@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
+import pyarrow as pa
+
 from consist.object_drivers import (
     ObjectDriver,
     get_object_driver,
@@ -246,6 +248,24 @@ class PopDeltaDriver:
         store: PopDeltaStoreProtocol = PopulationStore(Path(path))
         delta = resolve_delta_name(store, member)
         return digest_delta_chain(store, delta)
+
+
+def pop_to_pa_tables(
+    pop: Population,
+) -> tuple[pa.Table, pa.Table, pa.Table | None]:
+    """Convert a popdelta ``Population`` into PyArrow tables for households, persons, vehicles."""
+    hh_pa = pa.Table.from_pandas(pop.table("households"), preserve_index=False)
+    p_pa = pa.Table.from_pandas(pop.table("persons"), preserve_index=False)
+    try:
+        veh_df = pop.table("vehicles")
+    except KeyError:
+        veh_df = None
+    veh_pa = (
+        pa.Table.from_pandas(veh_df, preserve_index=False)
+        if veh_df is not None
+        else None
+    )
+    return hh_pa, p_pa, veh_pa
 
 
 def register_popdelta_driver() -> ObjectDriver:

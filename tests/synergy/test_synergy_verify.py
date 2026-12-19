@@ -61,14 +61,14 @@ def test_verify_synergy_demo_empty_dir(tmp_path: Path) -> None:
 
 def test_spine_integrity_detects_mismatch(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
-    staged_dir = ws / "data" / "staged" / "pop_2010"
+    staged_dir = ws / ".consist" / "staged" / "pop_2010"
     staged_dir.mkdir(parents=True)
     p_df = pd.DataFrame({"person_id": [1, 2], "age": [30, 40]})
     hh_df = pd.DataFrame({"household_id": [10], "income": [80000]})
     p_df.to_parquet(staged_dir / "persons.parquet", index=False)
     hh_df.to_parquet(staged_dir / "households.parquet", index=False)
 
-    deltas_path = ws / "popdelta_store" / "deltas"
+    deltas_path = ws / "population" / "deltas"
     delta_dir = deltas_path / "2_tenure_2010"
     delta_dir.mkdir(parents=True)
     (delta_dir / "manifest.json").write_text(
@@ -86,7 +86,7 @@ def test_spine_integrity_detects_mismatch(tmp_path: Path) -> None:
     failures: list[str] = []
     spine_integrity(
         store,
-        staged_root=ws / "data" / "staged",
+        staged_root=ws / ".consist" / "staged",
         failures=failures,
         check_pairs=((2010, "tenure_2010"),),
     )

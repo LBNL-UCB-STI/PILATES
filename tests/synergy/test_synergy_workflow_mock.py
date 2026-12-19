@@ -204,3 +204,33 @@ def test_run_synergy_workflow_missing_base_tables(
     )
     with pytest.raises(FileNotFoundError, match="DEMOS base tables not found"):
         run_synergy_workflow(cfg)
+
+
+def test_execute_demos_container_resolves_relative_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pilates.synergy.steps import _execute_demos_container
+
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], check: bool = False) -> None:
+        assert check is True
+        captured_cmds.append(cmd)
+
+    monkeypatch.setattr("pilates.synergy.steps.subprocess.run", fake_run)
+    _execute_demos_container(
+        config_dir=Path("rel_cfg"),
+        data_input_dir=Path("rel_data"),
+        staged_dir=Path("rel_staged"),
+        demos_out_dir=Path("rel_staged/demos_out"),
+        config_name="demos_config_2011.toml",
+        demos_image="zaneedell/demos:parquet-io",
+    )
+
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    volume_args = [cmd[i + 1] for i, token in enumerate(cmd) if token == "-v"]
+    assert len(volume_args) == 4
+    for mount in volume_args:
+        host_path, _container_path = mount.split(":", 1)
+        assert Path(host_path).is_absolute()
