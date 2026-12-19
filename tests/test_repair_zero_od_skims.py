@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import h5py
 import numpy as np
 import openmatrix as omx
 import pandas as pd
@@ -260,3 +261,66 @@ def test_dry_run_reports_all_families_without_writing_output(tmp_path: Path) -> 
     for prefix in AUTO_PREFIXES:
         assert f"{prefix}_DIST" in reported_vars
         assert f"{prefix}_TIME" in reported_vars
+
+
+def test_repair_h5py_array_omx_matches_full_skim_converter(tmp_path: Path) -> None:
+    zones_csv, mat_2d, mat_3d = _build_synthetic_inputs(tmp_path)
+    in_omx = tmp_path / "h5_array.omx"
+    out_omx = tmp_path / "h5_array_repaired.omx"
+    dry_report_json = tmp_path / "h5_dry_report.json"
+
+    with h5py.File(in_omx, "w") as h5f:
+        h5f.attrs["SHAPE"] = np.array([4, 4], dtype=np.int32)
+        lookup = h5f.create_group("lookup")
+        lookup.create_dataset("TAZ", data=np.array([1, 2, 3, 4], dtype=np.int64))
+        data_group = h5f.create_group("data")
+        for k, v in mat_2d.items():
+            ds = data_group.create_dataset(
+                k, data=v, dtype="f4", compression="gzip", compression_opts=1
+            )
+            ds.attrs["CLASS"] = np.bytes_("ARRAY")
+        for k, v in mat_3d.items():
+            ds = data_group.create_dataset(
+                f"{k}__AM", data=v, dtype="f4", compression="gzip", compression_opts=1
+            )
+            ds.attrs["CLASS"] = np.bytes_("ARRAY")
+
+    dry_proc = _run_cli(
+        str(in_omx),
+        "--dry-run",
+        "--zones",
+        str(zones_csv),
+        "--report-json",
+        str(dry_report_json),
+    )
+    assert "No matching variables found." not in dry_proc.stdout
+    dry_report = json.loads(dry_report_json.read_text(encoding="utf-8"))
+    reported_vars = {entry["variable"] for entry in dry_report["stats"]}
+    for name in ("DIST", "DISTWALK", "DISTBIKE"):
+        assert name in reported_vars
+    for prefix in AUTO_PREFIXES:
+        assert f"{prefix}_DIST" in reported_vars
+        assert f"{prefix}_TIME" in reported_vars
+
+    _run_cli(
+        str(in_omx),
+        "--output",
+        str(out_omx),
+        "--zones",
+        str(zones_csv),
+    )
+
+    with h5py.File(out_omx, "r") as h5_out:
+        data_out = h5_out["data"]
+        for name in (
+            *mat_2d.keys(),
+            *(f"{p}_DIST__AM" for p in AUTO_PREFIXES),
+            *(f"{p}_TIME__AM" for p in AUTO_PREFIXES),
+        ):
+            arr = np.asarray(data_out[name][...])
+            assert _offdiag_zeros(arr) == 0, f"{name} still has off-diagonal zeros"
+            assert np.all(np.diag(arr) == 0.0), f"{name} diagonal modified"
+        np.testing.assert_array_equal(
+            np.asarray(data_out["SOVTOLL_VTOLL__AM"][...]),
+            mat_3d["SOVTOLL_VTOLL"],
+        )

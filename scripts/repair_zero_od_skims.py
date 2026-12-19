@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Surgically repair zeroed off-diagonal OD skims using a reproducible 3-tier heuristic.
 
-Supports both Zarr (`.zarr`, xarray) and OMX (`.omx`, openmatrix) skim stores.
+Supports both Zarr (`.zarr`, xarray) and OMX (`.omx`, h5py) skim stores.
 Never modifies the input file in place: writes a new store to `--output` (unless
 `--dry-run` is passed) and emits an optional JSON audit report via `--report-json`.
 
@@ -635,7 +635,7 @@ def _repair_zarr(args: argparse.Namespace) -> RepairReport:
 
 
 def _repair_omx(args: argparse.Namespace) -> RepairReport:
-    import openmatrix as omx
+    import h5py
 
     in_path: Path = args.input.expanduser().resolve()
     out_path: Path | None = None if args.dry_run else args.output.expanduser().resolve()
@@ -653,23 +653,37 @@ def _repair_omx(args: argparse.Namespace) -> RepairReport:
         work_path = out_path
 
     mode = "r" if args.dry_run else "r+"
-    with omx.open_file(str(work_path), mode=mode) as f:
-        names = set(f.list_matrices())
-        n_zones_raw, n_cols_raw = f.shape()
-        n_zones = int(n_zones_raw)
-        n_cols = int(n_cols_raw)
+    with h5py.File(work_path, mode=mode) as f:
+        data_group = f.get("data") or f.get("DATA")
+        if not isinstance(data_group, h5py.Group):
+            raise ValueError(f"OMX file {in_path} is missing a /data group.")
+        names = set(data_group.keys())
+        if "SHAPE" in f.attrs:
+            shape_attr = f.attrs["SHAPE"]
+            n_zones, n_cols = int(shape_attr[0]), int(shape_attr[1])
+        elif names:
+            first_ds = data_group[sorted(names)[0]]
+            n_zones, n_cols = int(first_ds.shape[0]), int(first_ds.shape[1])
+        else:
+            raise ValueError(f"OMX file {in_path} has no matrices under /data.")
         if n_zones != n_cols:
             raise ValueError(
                 f"Expected square OMX matrix, got shape {(n_zones, n_cols)}."
             )
         offdiag = _offdiag_mask(n_zones)
-        zone_ids = None
-        mappings = f.list_mappings()
-        if mappings:
-            first_map = f.mapping(mappings[0])
-            zone_ids = np.array(
-                sorted(first_map, key=lambda k: first_map[k]), dtype=np.int64
-            )
+        zone_ids: np.ndarray | None = None
+        lookup_group = f.get("lookup") or f.get("LOOKUP")
+        if isinstance(lookup_group, h5py.Group):
+            for lkey in ("TAZ", "zone_number", "zone_id"):
+                if lkey in lookup_group:
+                    zone_ids = np.asarray(lookup_group[lkey][...], dtype=np.int64)
+                    break
+            if zone_ids is None:
+                lookup_keys = sorted(lookup_group.keys())
+                if lookup_keys:
+                    zone_ids = np.asarray(
+                        lookup_group[lookup_keys[0]][...], dtype=np.int64
+                    )
 
         report = RepairReport(
             input_path=str(in_path),
@@ -695,7 +709,10 @@ def _repair_omx(args: argparse.Namespace) -> RepairReport:
             hav_miles = _haversine_matrix_miles(lat, lon)
             if "DIST" in names:
                 circuity = _fit_circuity(
-                    np.asarray(f["DIST"]), hav_miles, offdiag, args.fit_min_miles
+                    np.asarray(data_group["DIST"][...]),
+                    hav_miles,
+                    offdiag,
+                    args.fit_min_miles,
                 )
                 report.circuity_factor = round(circuity, 6)
                 hav_dist_est = hav_miles * circuity
@@ -703,11 +720,11 @@ def _repair_omx(args: argparse.Namespace) -> RepairReport:
                 hav_dist_est = hav_miles
 
         def _get(mat_name: str) -> np.ndarray | None:
-            return np.asarray(f[mat_name]) if mat_name in names else None
+            return np.asarray(data_group[mat_name][...]) if mat_name in names else None
 
         def _put(mat_name: str, data: np.ndarray) -> None:
             if not args.dry_run:
-                f[mat_name][:] = data
+                data_group[mat_name][...] = data
 
         # Best available SOVTOLL distance across periods for 2D distance fallbacks.
         sovtoll_dist_ref: np.ndarray | None = None
