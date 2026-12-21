@@ -2132,12 +2132,15 @@ def _native_beam_full_skim(
     elif linkstats is not None:
         prepared[LINKSTATS_WARMSTART] = linkstats
     if beam_launch_config is None:
+        year = resolve_forecast_year(state) or int(state.year)
+        iteration = int(state.iteration)
+        tracker = cr.current_tracker()
         beam_launch_config = _compile_beam_launch_config(
-            identity=_consist_ctx.identity,
+            identity=tracker.identity,
             settings=settings,
             workspace=workspace,
-            year=state.year,
-            iteration=state.iteration,
+            year=year,
+            iteration=iteration,
             prepared_inputs=prepared,
             archive_run_dir=resolve_archive_run_dir(workspace=workspace, state=state),
         )
