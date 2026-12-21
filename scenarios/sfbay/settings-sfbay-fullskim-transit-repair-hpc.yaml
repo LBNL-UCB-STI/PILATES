@@ -1,0 +1,28 @@
+# =============================================================================
+# PILATES Configuration File (Inherited Format)
+# SFBay Transit-Only Full-Skim Overlay (PR #3954 DRIVE_TRANSIT access buffer fix)
+# - Runs transit-only (WLK_*_WLK, DRV_*_WLK, WLK_*_DRV) across all 5 periods
+# - Repairs the 83% DRV_*_WLK drop caused by accessBufferTimeSeconds.car = 300
+# - Merge resulting DRV_*_WLK / transit matrices into sfbay-base-skims via full_skim_merger
+# =============================================================================
+
+base: scenarios/sfbay/settings-sfbay-consist-fullskim-hpc-2019.yaml
+
+run:
+  start_year: 2019
+  end_year: 2019
+  output_run_name: consist-sfbay-fullskim-transit-repair-2019
+
+infrastructure:
+  singularity_images:
+    beam: docker://zaneedell/beam:1.1-beta-v261221-2
+  docker_images:
+    beam: zaneedell/beam:1.1-beta-v261221-2
+
+beam:
+  full_skim:
+    modes_to_build:
+      drive: false
+      walk: false
+      transit: true
+    generate_return_trips: true

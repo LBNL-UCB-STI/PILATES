@@ -5,7 +5,7 @@
 # - 1 supply-demand iteration (one-shot ActivitySim -> BEAM verification)
 # - Strict prior-run Consist admission of zero-OD-repaired SFBay skims
 # - ActivitySim zaneedell/activitysim:0.2.19 (assign_in_place int-widening fix)
-# - BEAM zaneedell/beam:1.1-beta-v261221 (PR #3948 + PR #3953 WALK subtour fix)
+# - BEAM zaneedell/beam:1.1-beta-v261221-2 (PR #3948 + PR #3953 WALK subtour + PR #3954 R5 DRIVE_TRANSIT buffer fix)
 # =============================================================================
 
 base: scenarios/sfbay/settings-sfbay-consist-base-hpc.yaml
@@ -24,10 +24,10 @@ run:
 infrastructure:
   singularity_images:
     activitysim: docker://zaneedell/activitysim:0.2.19
-    beam: docker://zaneedell/beam:1.1-beta-v261221
+    beam: docker://zaneedell/beam:1.1-beta-v261221-2
   docker_images:
     activitysim: zaneedell/activitysim:0.2.19
-    beam: zaneedell/beam:1.1-beta-v261221
+    beam: zaneedell/beam:1.1-beta-v261221-2
 
 activitysim:
   household_sample_size: 250000
