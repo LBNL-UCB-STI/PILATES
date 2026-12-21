@@ -134,6 +134,7 @@ def test_beam_preprocess_identity_payload_is_portable_and_role_sensitive() -> No
                 "new_plan_initial_score": 0.0,
                 "new_plan_adoption_rate": 1.0,
                 "plan_selection_random_seed": 42,
+                "plan_memory_unit": "person",
             },
         },
     }

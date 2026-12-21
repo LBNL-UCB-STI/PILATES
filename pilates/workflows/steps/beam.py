@@ -1088,6 +1088,9 @@ def _beam_preprocess_identity_payload(
                 "plan_selection_random_seed": get_setting(
                     settings, "beam.plan_selection_random_seed", 42
                 ),
+                "plan_memory_unit": get_setting(
+                    settings, "beam.plan_memory_unit", "person"
+                ),
             },
         },
     }

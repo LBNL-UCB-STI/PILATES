@@ -224,6 +224,17 @@ class BeamConfig(BaseModel):
         42,
         description="Base random seed for deterministic, reproducible plan selection across iterations.",
     )
+    plan_memory_unit: Literal["person", "household"] = Field(
+        "person",
+        description=(
+            "Unit at which plan-memory pruning and ExpBetaPlanSelector operate: "
+            "'person' evaluates and selects plans independently per person_id; "
+            "'household' keeps planindex synchronized across household members, "
+            "sums member scores per household plan, and selects one coordinated "
+            "planindex per household_id (preserving joint tours, school escorting, "
+            "and household vehicle schedules)."
+        ),
+    )
     simulated_hwy_paths: List[str] = Field(
         default_factory=list, description="Simulated highway paths"
     )

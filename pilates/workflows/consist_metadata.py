@@ -329,6 +329,11 @@ def build_beam_identity_config(settings: PilatesConfig) -> Dict[str, Any]:
             if is_typed_beam
             else cfg_vars.get("plan_selection_random_seed", 42)
         ),
+        "plan_memory_unit": (
+            cfg.plan_memory_unit
+            if is_typed_beam
+            else cfg_vars.get("plan_memory_unit", "person")
+        ),
         "write_skims_to_omx": bool(get_setting(settings, "write_skims_to_omx", False)),
         "router_directory": cfg.router_directory,
         "scenario_folder": cfg.scenario_folder,

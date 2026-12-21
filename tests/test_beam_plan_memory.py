@@ -1353,3 +1353,227 @@ def test_merge_replanned_asim_files_preserves_numeric_freight_via_truck_mode(
 
     # Extinct passenger 99999 was dropped
     assert "99999" not in merged_plans["person_id"].astype(str).values
+
+
+def test_household_plan_memory_synchronized_pruning_by_summed_score(
+    tmp_path: Path,
+) -> None:
+    """Household mode prunes by summed household score and keeps planindex synchronized."""
+    scenario_dir = tmp_path / "scenario"
+    scenario_dir.mkdir()
+    asim_dir = tmp_path / "asim"
+    asim_dir.mkdir()
+
+    # HH 10 has Person 101 and Person 102 with 3 historical plans:
+    #   plan 0: P101=+10, P102=-20 -> HH sum = -10
+    #   plan 1: P101=-10, P102=+25 -> HH sum = +15 (best HH plan!)
+    #   plan 2: P101=+1,  P102=+1  -> HH sum = +2
+    # Under person mode, P101 would keep plan 0 and P102 would keep plan 1 (desynced!).
+    # Under household mode with max_plans_memory=2 + 1 new plan, BOTH must keep plan 1 + new plan.
+    prior_rows = []
+    for plan_idx, (s101, s102) in enumerate([(10.0, -20.0), (-10.0, 25.0), (1.0, 1.0)]):
+        for pid, score in ((101, s101), (102, s102)):
+            prior_rows.append(
+                {
+                    "personId": pid,
+                    "planIndex": plan_idx,
+                    "planScore": score,
+                    "planSelected": plan_idx == 0,
+                    "planElementType": "activity",
+                    "planElementIndex": 0,
+                    "activityType": f"Home_p{plan_idx}",
+                    "activityLocationX": 0.0,
+                    "activityLocationY": 0.0,
+                    "activityEndTime": 28800.0,
+                    "legMode": None,
+                    "tripId": None,
+                    "tourId": None,
+                }
+            )
+    prior_beam_plans_path = tmp_path / "prior_beam_plans_out.csv.gz"
+    pd.DataFrame(prior_rows).to_csv(
+        prior_beam_plans_path, index=False, compression="gzip"
+    )
+
+    # Seed existing BEAM persons & households
+    pd.DataFrame({"household_id": [10, 10], "person_id": [101, 102]}).to_parquet(
+        scenario_dir / "persons.parquet", index=False
+    )
+    pd.DataFrame({"household_id": [10], "cars": [1]}).to_parquet(
+        scenario_dir / "households.parquet", index=False
+    )
+
+    # Replanned HH 10 receives a new coordinated candidate plan
+    new_plans_df = pd.DataFrame(
+        {
+            "person_id": [101, 102],
+            "PlanElementIndex": [0, 0],
+            "ActivityElement": ["activity", "activity"],
+            "ActivityType": ["Home_new", "Home_new"],
+            "x": [0.0, 0.0],
+            "y": [0.0, 0.0],
+            "departure_time": [8.0, 8.0],
+            "trip_mode": [None, None],
+            "trip_id": [None, None],
+            "tour_id": [None, None],
+        }
+    )
+    new_plans_path = asim_dir / "plans.parquet"
+    new_plans_df.to_parquet(new_plans_path, index=False)
+    new_per_path = asim_dir / "persons.parquet"
+    pd.DataFrame({"household_id": [10, 10], "person_id": [101, 102]}).to_parquet(
+        new_per_path, index=False
+    )
+    new_hh_path = asim_dir / "households.parquet"
+    pd.DataFrame({"household_id": [10], "cars": [1]}).to_parquet(
+        new_hh_path, index=False
+    )
+
+    merge_replanned_asim_files(
+        asim_file_paths={
+            "beam_plans": (str(new_plans_path), None),
+            "persons": (str(new_per_path), None),
+            "households": (str(new_hh_path), None),
+            "beam_plans_out": (str(prior_beam_plans_path), None),
+        },
+        file_format="parquet",
+        workspace=SimpleNamespace(),
+        resolve_beam_exchange_scenario_folder_fn=lambda _: str(scenario_dir),
+        format_specific_output_records_fn=_dummy_format_records,
+        settings=SimpleNamespace(
+            beam=SimpleNamespace(
+                max_plans_memory=2,
+                new_plan_selection_policy="force_new",
+                plan_memory_unit="household",
+            ),
+            activitysim=SimpleNamespace(replan_hh_samp_size=0),
+        ),
+        state=SimpleNamespace(current_year=2020, current_inner_iter=1),
+    )
+
+    merged = pd.read_parquet(scenario_dir / "plans.parquet")
+    assert "_plan_memory_unit_id" not in merged.columns
+
+    for pid, expected_hist_score in ((101, -10.0), (102, 25.0)):
+        sub = merged[merged["person_id"] == pid].sort_values("planindex")
+        assert list(sub["planindex"]) == [0, 1]
+        # Surviving historical plan is plan 1 for BOTH members, retaining individual scores
+        assert sub.iloc[0]["ActivityType"] == "Home_p1"
+        assert sub.iloc[0]["planscore"] == pytest.approx(expected_hist_score)
+        assert bool(sub.iloc[0]["planselected"]) is False
+        # New plan is index 1, selected for BOTH members, with NaN score
+        assert sub.iloc[1]["ActivityType"] == "Home_new"
+        assert pd.isna(sub.iloc[1]["planscore"])
+        assert bool(sub.iloc[1]["planselected"]) is True
+
+
+def test_household_plan_memory_synchronized_exp_beta_selection(tmp_path: Path) -> None:
+    """Under household exp_beta selection, all members of each household select the same planindex."""
+    scenario_dir = tmp_path / "scenario"
+    scenario_dir.mkdir()
+    asim_dir = tmp_path / "asim"
+    asim_dir.mkdir()
+
+    # 20 multi-person households (2 persons each), each with 3 comparable-score historical plans
+    prior_rows = []
+    persons_rows = []
+    hh_rows = []
+    for hh_id in range(1, 21):
+        hh_rows.append({"household_id": hh_id, "cars": 1})
+        for member_offset in (0, 1):
+            pid = hh_id * 10 + member_offset
+            persons_rows.append({"household_id": hh_id, "person_id": pid})
+            for plan_idx, score in ((0, -1.0), (1, -1.2), (2, -0.9)):
+                prior_rows.append(
+                    {
+                        "personId": pid,
+                        "planIndex": plan_idx,
+                        "planScore": score,
+                        "planSelected": plan_idx == 0,
+                        "planElementType": "activity",
+                        "planElementIndex": 0,
+                        "activityType": f"Home_p{plan_idx}",
+                        "activityLocationX": 0.0,
+                        "activityLocationY": 0.0,
+                        "activityEndTime": 28800.0,
+                        "legMode": None,
+                        "tripId": None,
+                        "tourId": None,
+                    }
+                )
+
+    prior_beam_plans_path = tmp_path / "prior_beam_plans_out.csv.gz"
+    pd.DataFrame(prior_rows).to_csv(
+        prior_beam_plans_path, index=False, compression="gzip"
+    )
+    pd.DataFrame(persons_rows).to_parquet(scenario_dir / "persons.parquet", index=False)
+    pd.DataFrame(hh_rows).to_parquet(scenario_dir / "households.parquet", index=False)
+
+    # Replan first 10 households with a new candidate plan
+    new_per = pd.DataFrame([r for r in persons_rows if r["household_id"] <= 10])
+    new_hh = pd.DataFrame([r for r in hh_rows if r["household_id"] <= 10])
+    new_plans_df = pd.DataFrame(
+        [
+            {
+                "person_id": r["person_id"],
+                "PlanElementIndex": 0,
+                "ActivityElement": "activity",
+                "ActivityType": "Home_new",
+                "x": 0.0,
+                "y": 0.0,
+                "departure_time": 8.0,
+                "trip_mode": None,
+                "trip_id": None,
+                "tour_id": None,
+            }
+            for r in persons_rows
+            if r["household_id"] <= 10
+        ]
+    )
+    new_plans_path = asim_dir / "plans.parquet"
+    new_plans_df.to_parquet(new_plans_path, index=False)
+    new_per_path = asim_dir / "persons.parquet"
+    new_per.to_parquet(new_per_path, index=False)
+    new_hh_path = asim_dir / "households.parquet"
+    new_hh.to_parquet(new_hh_path, index=False)
+
+    merge_replanned_asim_files(
+        asim_file_paths={
+            "beam_plans": (str(new_plans_path), None),
+            "persons": (str(new_per_path), None),
+            "households": (str(new_hh_path), None),
+            "beam_plans_out": (str(prior_beam_plans_path), None),
+        },
+        file_format="parquet",
+        workspace=SimpleNamespace(),
+        resolve_beam_exchange_scenario_folder_fn=lambda _: str(scenario_dir),
+        format_specific_output_records_fn=_dummy_format_records,
+        settings=SimpleNamespace(
+            beam=SimpleNamespace(
+                max_plans_memory=5,
+                plan_memory_beta=1.0,
+                new_plan_selection_policy="exp_beta",
+                new_plan_initial_score=-1.0,
+                plan_selection_random_seed=42,
+                plan_memory_unit="household",
+            ),
+            activitysim=SimpleNamespace(replan_hh_samp_size=10),
+        ),
+        state=SimpleNamespace(current_year=2020, current_inner_iter=1),
+    )
+
+    merged = pd.read_parquet(scenario_dir / "plans.parquet")
+    assert "_plan_memory_unit_id" not in merged.columns
+
+    selected_by_hh = {}
+    for hh_id in range(1, 21):
+        p0 = merged[(merged["person_id"] == hh_id * 10) & merged["planselected"]]
+        p1 = merged[(merged["person_id"] == hh_id * 10 + 1) & merged["planselected"]]
+        assert len(p0) == 1
+        assert len(p1) == 1
+        # Both household members MUST select the exact same planindex
+        assert int(p0.iloc[0]["planindex"]) == int(p1.iloc[0]["planindex"])
+        selected_by_hh[hh_id] = int(p0.iloc[0]["planindex"])
+
+    # Verify non-trivial stochastic selection across the 20 households (not all stuck on one index)
+    assert len(set(selected_by_hh.values())) >= 2

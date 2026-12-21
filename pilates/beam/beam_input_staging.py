@@ -1040,6 +1040,7 @@ class _PlanMemoryConfig:
     new_plan_initial_score: float
     new_plan_adoption_rate: float
     plan_selection_random_seed: int
+    plan_memory_unit: str
     current_year: int
     current_inner_iter: int
     replan_hh_samp_size: int
@@ -1088,6 +1089,20 @@ def _resolve_plan_memory_config(
         else 42
     )
     plan_selection_random_seed = int(raw_seed if raw_seed is not None else 42)
+    raw_unit = (
+        get_setting(settings, "beam.plan_memory_unit", "person")
+        if settings is not None
+        else "person"
+    )
+    plan_memory_unit = (
+        str(raw_unit).strip().lower() if raw_unit is not None else "person"
+    )
+    if plan_memory_unit not in {"person", "household"}:
+        logger.warning(
+            "Unknown plan_memory_unit '%s', defaulting to 'person'",
+            plan_memory_unit,
+        )
+        plan_memory_unit = "person"
 
     raw_year = get_setting(state, "current_year", 0) if state is not None else 0
     current_year = int(raw_year if raw_year is not None else 0)
@@ -1107,6 +1122,7 @@ def _resolve_plan_memory_config(
         new_plan_initial_score=new_plan_initial_score,
         new_plan_adoption_rate=new_plan_adoption_rate,
         plan_selection_random_seed=plan_selection_random_seed,
+        plan_memory_unit=plan_memory_unit,
         current_year=current_year,
         current_inner_iter=current_inner_iter,
         replan_hh_samp_size=replan_hh_samp_size,
@@ -1229,10 +1245,43 @@ def _partition_freight_and_active_passenger_plans(
     return passenger_plans, freight_plans
 
 
+def _build_person_to_household_map(persons_final: pd.DataFrame) -> pd.Series:
+    if persons_final.empty or "household_id" not in persons_final.columns:
+        return pd.Series(dtype=object)
+    if "person_id" in persons_final.columns:
+        return persons_final.drop_duplicates(
+            subset=["person_id"], keep="first"
+        ).set_index("person_id")["household_id"]
+    return persons_final.loc[
+        ~persons_final.index.duplicated(keep="first"), "household_id"
+    ]
+
+
+def _attach_plan_memory_unit_column(
+    plans: pd.DataFrame,
+    person_to_hh: pd.Series,
+    unit_col: str,
+) -> pd.DataFrame:
+    if plans.empty:
+        return plans
+    out = plans.copy()
+    mapped = out["person_id"].map(person_to_hh)
+    missing_mask = mapped.isna()
+    if missing_mask.any():
+        logger.warning(
+            "Household plan memory: %d plan rows lacked household_id; falling back to person_id.",
+            int(missing_mask.sum()),
+        )
+        mapped = mapped.where(~missing_mask, out["person_id"])
+    out[unit_col] = mapped
+    return out
+
+
 def _combine_historical_and_new_plans(
     original_plans: pd.DataFrame,
     updated_plans: pd.DataFrame,
-    replanned_person_ids: set[Any],
+    replanned_unit_ids: set[Any],
+    unit_col: str = "person_id",
 ) -> pd.DataFrame:
     if not original_plans.empty:
         if "planindex" not in original_plans.columns:
@@ -1241,10 +1290,10 @@ def _combine_historical_and_new_plans(
             original_plans["planscore"] = np.nan
         original_plans["_is_new_plan"] = False
         replanned_old = original_plans.loc[
-            original_plans["person_id"].isin(replanned_person_ids)
+            original_plans[unit_col].isin(replanned_unit_ids)
         ]
         max_old_idx = (
-            replanned_old.groupby("person_id")["planindex"].max()
+            replanned_old.groupby(unit_col)["planindex"].max()
             if not replanned_old.empty
             else pd.Series(dtype=int)
         )
@@ -1255,7 +1304,7 @@ def _combine_historical_and_new_plans(
     new_plans["_is_new_plan"] = True
     new_plans["planscore"] = np.nan
     new_plans["planindex"] = (
-        new_plans["person_id"].map(max_old_idx).fillna(-1).astype(int) + 1
+        new_plans[unit_col].map(max_old_idx).fillna(-1).astype(int) + 1
     )
 
     if not original_plans.empty:
@@ -1266,56 +1315,70 @@ def _combine_historical_and_new_plans(
 def _prune_plans_to_memory_limit(
     combined_plans: pd.DataFrame,
     max_plans_memory: int,
+    unit_col: str = "person_id",
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    plan_summary = (
-        combined_plans[["person_id", "planindex", "planscore", "_is_new_plan"]]
-        .drop_duplicates(subset=["person_id", "planindex"])
-        .copy()
-    )
+    if unit_col == "person_id":
+        plan_summary = (
+            combined_plans[["person_id", "planindex", "planscore", "_is_new_plan"]]
+            .drop_duplicates(subset=["person_id", "planindex"])
+            .copy()
+        )
+    else:
+        person_plan_summary = combined_plans[
+            [unit_col, "person_id", "planindex", "planscore", "_is_new_plan"]
+        ].drop_duplicates(subset=["person_id", "planindex"])
+        plan_summary = (
+            person_plan_summary.groupby([unit_col, "planindex"], as_index=False)
+            .agg(
+                planscore=("planscore", lambda s: s.sum(min_count=1)),
+                _is_new_plan=("_is_new_plan", "any"),
+            )
+            .copy()
+        )
     plan_summary["removal_score"] = plan_summary["planscore"].fillna(-float("inf"))
 
     hist_plans = plan_summary.loc[~plan_summary["_is_new_plan"]].copy()
     if not hist_plans.empty:
         hist_plans = hist_plans.sort_values(
-            ["person_id", "removal_score", "planindex"],
+            [unit_col, "removal_score", "planindex"],
             ascending=[True, False, False],
         )
-        hist_plans["hist_rank"] = hist_plans.groupby("person_id").cumcount()
+        hist_plans["hist_rank"] = hist_plans.groupby(unit_col).cumcount()
 
-        has_new_plan = plan_summary.groupby("person_id")["_is_new_plan"].any()
+        has_new_plan = plan_summary.groupby(unit_col)["_is_new_plan"].any()
         allowed_hist = has_new_plan.map(
             lambda has_new: (
                 max(0, max_plans_memory - 1) if has_new else max_plans_memory
             )
         )
-        hist_plans["allowed_hist"] = hist_plans["person_id"].map(allowed_hist)
+        hist_plans["allowed_hist"] = hist_plans[unit_col].map(allowed_hist)
         surviving_hist = hist_plans.loc[
             hist_plans["hist_rank"] < hist_plans["allowed_hist"],
-            ["person_id", "planindex", "planscore", "_is_new_plan"],
+            [unit_col, "planindex", "planscore", "_is_new_plan"],
         ]
     else:
         surviving_hist = pd.DataFrame(
-            columns=["person_id", "planindex", "planscore", "_is_new_plan"]
+            columns=[unit_col, "planindex", "planscore", "_is_new_plan"]
         )
 
     surviving_new = plan_summary.loc[
         plan_summary["_is_new_plan"],
-        ["person_id", "planindex", "planscore", "_is_new_plan"],
+        [unit_col, "planindex", "planscore", "_is_new_plan"],
     ]
     surviving_summary = pd.concat([surviving_hist, surviving_new], ignore_index=True)
 
     surviving_plan_keys = (
-        surviving_summary[["person_id", "planindex"]]
+        surviving_summary[[unit_col, "planindex"]]
         .drop_duplicates()
-        .sort_values(["person_id", "planindex"])
+        .sort_values([unit_col, "planindex"])
     )
     surviving_plan_keys["new_planindex"] = surviving_plan_keys.groupby(
-        "person_id"
+        unit_col
     ).cumcount()
 
     pruned_plans = combined_plans.merge(
         surviving_plan_keys,
-        on=["person_id", "planindex"],
+        on=[unit_col, "planindex"],
         how="inner",
     )
     pruned_plans["planindex"] = pruned_plans["new_planindex"]
@@ -1323,97 +1386,102 @@ def _prune_plans_to_memory_limit(
 
     surviving_summary = surviving_summary.merge(
         surviving_plan_keys,
-        on=["person_id", "planindex"],
+        on=[unit_col, "planindex"],
         how="inner",
     )
     surviving_summary["planindex"] = surviving_summary["new_planindex"]
     surviving_summary = surviving_summary.drop(columns=["new_planindex"])
     surviving_summary = surviving_summary.sort_values(
-        ["person_id", "planindex"]
+        [unit_col, "planindex"]
     ).reset_index(drop=True)
     return pruned_plans, surviving_summary
 
 
 def _resolve_force_new_persons(
     surviving_summary: pd.DataFrame,
-    replanned_person_ids: set[Any],
+    replanned_unit_ids: set[Any],
     cfg: _PlanMemoryConfig,
     rng: np.random.Generator,
+    unit_col: str = "person_id",
 ) -> set[Any]:
-    unique_persons = sorted(surviving_summary["person_id"].unique())
-    replanned_active = sorted(replanned_person_ids & set(unique_persons))
+    unique_units = sorted(surviving_summary[unit_col].unique())
+    replanned_active = sorted(replanned_unit_ids & set(unique_units))
 
-    persons_force_new: set[Any] = set()
+    units_force_new: set[Any] = set()
     if cfg.new_plan_selection_policy == "force_new":
-        persons_force_new = set(replanned_active)
+        units_force_new = set(replanned_active)
     elif cfg.new_plan_selection_policy == "probabilistic_new":
         if replanned_active:
             draws = rng.uniform(0.0, 1.0, size=len(replanned_active))
-            for pid, u in zip(replanned_active, draws):
+            for uid, u in zip(replanned_active, draws):
                 if u < cfg.new_plan_adoption_rate:
-                    persons_force_new.add(pid)
+                    units_force_new.add(uid)
     elif cfg.new_plan_selection_policy == "exp_beta":
-        persons_force_new = set()
+        units_force_new = set()
     else:
         logger.warning(
             "Unknown new_plan_selection_policy '%s', defaulting to 'force_new'",
             cfg.new_plan_selection_policy,
         )
-        persons_force_new = set(replanned_active)
+        units_force_new = set(replanned_active)
 
-    has_new_mask = surviving_summary.groupby("person_id")["_is_new_plan"].any()
-    persons_with_new = set(has_new_mask[has_new_mask].index)
-    return persons_force_new & persons_with_new
+    has_new_mask = surviving_summary.groupby(unit_col)["_is_new_plan"].any()
+    units_with_new = set(has_new_mask[has_new_mask].index)
+    return units_force_new & units_with_new
 
 
 def _apply_exp_beta_selection(
     surviving_summary: pd.DataFrame,
-    persons_force_new: set[Any],
+    units_force_new: set[Any],
     plan_memory_beta: float,
     rng: np.random.Generator,
+    unit_col: str = "person_id",
 ) -> None:
-    exp_beta_mask = ~surviving_summary["person_id"].isin(persons_force_new)
+    exp_beta_mask = ~surviving_summary[unit_col].isin(units_force_new)
     exp_beta_df = surviving_summary.loc[exp_beta_mask].copy()
     if exp_beta_df.empty:
         return
 
     scaled = plan_memory_beta * exp_beta_df["effective_score"].astype(float)
-    max_scaled = scaled.groupby(exp_beta_df["person_id"]).transform("max")
+    max_scaled = scaled.groupby(exp_beta_df[unit_col]).transform("max")
     weights = np.exp(scaled - max_scaled)
-    sum_weights = weights.groupby(exp_beta_df["person_id"]).transform("sum")
+    sum_weights = weights.groupby(exp_beta_df[unit_col]).transform("sum")
     probs = weights / sum_weights
-    exp_beta_df["cum_prob"] = probs.groupby(exp_beta_df["person_id"]).cumsum()
+    exp_beta_df["cum_prob"] = probs.groupby(exp_beta_df[unit_col]).cumsum()
 
-    exp_beta_persons = sorted(exp_beta_df["person_id"].unique())
-    u_draws = rng.uniform(0.0, 1.0, size=len(exp_beta_persons))
-    u_map = pd.Series(u_draws, index=exp_beta_persons)
-    exp_beta_df["u"] = np.clip(exp_beta_df["person_id"].map(u_map), 0.0, 1.0 - 1e-12)
+    exp_beta_units = sorted(exp_beta_df[unit_col].unique())
+    u_draws = rng.uniform(0.0, 1.0, size=len(exp_beta_units))
+    u_map = pd.Series(u_draws, index=exp_beta_units)
+    exp_beta_df["u"] = np.clip(exp_beta_df[unit_col].map(u_map), 0.0, 1.0 - 1e-12)
 
     is_candidate = exp_beta_df["cum_prob"] >= exp_beta_df["u"]
-    cum_cand = is_candidate.groupby(exp_beta_df["person_id"]).cumsum()
+    cum_cand = is_candidate.groupby(exp_beta_df[unit_col]).cumsum()
     exp_beta_df["selected"] = cum_cand == 1
 
-    selected_per_person = exp_beta_df.groupby("person_id")["selected"].transform("any")
-    if not selected_per_person.all():
-        missing = exp_beta_df.loc[~selected_per_person, "person_id"].unique()
-        for pid in missing:
-            pid_idx = exp_beta_df.index[exp_beta_df["person_id"] == pid]
-            exp_beta_df.loc[pid_idx[-1], "selected"] = True
+    selected_per_unit = exp_beta_df.groupby(unit_col)["selected"].transform("any")
+    if not selected_per_unit.all():
+        missing = exp_beta_df.loc[~selected_per_unit, unit_col].unique()
+        for uid in missing:
+            uid_idx = exp_beta_df.index[exp_beta_df[unit_col] == uid]
+            exp_beta_df.loc[uid_idx[-1], "selected"] = True
 
     surviving_summary.loc[exp_beta_df.index, "selected"] = exp_beta_df["selected"]
 
 
-def _enforce_single_selected_plan_per_person(surviving_summary: pd.DataFrame) -> None:
-    person_sel_counts = surviving_summary.groupby("person_id")["selected"].sum()
-    if not (person_sel_counts != 1).any():
+def _enforce_single_selected_plan_per_person(
+    surviving_summary: pd.DataFrame,
+    unit_col: str = "person_id",
+) -> None:
+    unit_sel_counts = surviving_summary.groupby(unit_col)["selected"].sum()
+    if not (unit_sel_counts != 1).any():
         return
-    for pid, cnt in person_sel_counts.items():
-        pid_indices = surviving_summary.index[surviving_summary["person_id"] == pid]
+    for uid, cnt in unit_sel_counts.items():
+        uid_indices = surviving_summary.index[surviving_summary[unit_col] == uid]
         if cnt == 0:
-            surviving_summary.loc[pid_indices[0], "selected"] = True
+            surviving_summary.loc[uid_indices[0], "selected"] = True
         elif cnt > 1:
             selected_indices = surviving_summary.index[
-                (surviving_summary["person_id"] == pid) & surviving_summary["selected"]
+                (surviving_summary[unit_col] == uid) & surviving_summary["selected"]
             ]
             surviving_summary.loc[selected_indices[1:], "selected"] = False
 
@@ -1421,8 +1489,9 @@ def _enforce_single_selected_plan_per_person(surviving_summary: pd.DataFrame) ->
 def _select_active_plans(
     combined_plans: pd.DataFrame,
     surviving_summary: pd.DataFrame,
-    replanned_person_ids: set[Any],
+    replanned_unit_ids: set[Any],
     cfg: _PlanMemoryConfig,
+    unit_col: str = "person_id",
 ) -> pd.DataFrame:
     surviving_summary["effective_score"] = surviving_summary["planscore"].fillna(
         cfg.new_plan_initial_score
@@ -1434,25 +1503,29 @@ def _select_active_plans(
     )
     rng = np.random.default_rng(seed)
 
-    persons_force_new = _resolve_force_new_persons(
-        surviving_summary, replanned_person_ids, cfg, rng
+    units_force_new = _resolve_force_new_persons(
+        surviving_summary, replanned_unit_ids, cfg, rng, unit_col=unit_col
     )
     surviving_summary["selected"] = False
 
     force_new_mask = (
-        surviving_summary["person_id"].isin(persons_force_new)
+        surviving_summary[unit_col].isin(units_force_new)
         & surviving_summary["_is_new_plan"]
     )
     surviving_summary.loc[force_new_mask, "selected"] = True
 
     _apply_exp_beta_selection(
-        surviving_summary, persons_force_new, cfg.plan_memory_beta, rng
+        surviving_summary,
+        units_force_new,
+        cfg.plan_memory_beta,
+        rng,
+        unit_col=unit_col,
     )
-    _enforce_single_selected_plan_per_person(surviving_summary)
+    _enforce_single_selected_plan_per_person(surviving_summary, unit_col=unit_col)
 
     merged = combined_plans.merge(
-        surviving_summary[["person_id", "planindex", "selected"]],
-        on=["person_id", "planindex"],
+        surviving_summary[[unit_col, "planindex", "selected"]],
+        on=[unit_col, "planindex"],
         how="left",
     )
     merged["planselected"] = merged["selected"].fillna(False).astype(bool)
@@ -1463,8 +1536,13 @@ def _finalize_and_merge_freight_plans(
     combined_plans: pd.DataFrame,
     freight_plans: pd.DataFrame,
 ) -> pd.DataFrame:
-    if "_is_new_plan" in combined_plans.columns:
-        combined_plans = combined_plans.drop(columns=["_is_new_plan"])
+    drop_cols = [
+        c
+        for c in ("_is_new_plan", "_plan_memory_unit_id")
+        if c in combined_plans.columns
+    ]
+    if drop_cols:
+        combined_plans = combined_plans.drop(columns=drop_cols)
 
     sort_cols = ["person_id", "planindex"]
     if "PlanElementIndex" in combined_plans.columns:
@@ -1612,14 +1690,36 @@ def merge_replanned_asim_files(
     if "person_id" in updated_plans.columns:
         replanned_person_ids = replanned_person_ids | set(updated_plans["person_id"])
 
+    if cfg.plan_memory_unit == "household":
+        unit_col = "_plan_memory_unit_id"
+        person_to_hh = _build_person_to_household_map(persons_final)
+        original_plans = _attach_plan_memory_unit_column(
+            original_plans, person_to_hh, unit_col
+        )
+        updated_plans = _attach_plan_memory_unit_column(
+            updated_plans, person_to_hh, unit_col
+        )
+        replanned_unit_ids: set[Any] = set(updated_hh.index)
+        if "household_id" in updated_hh.columns:
+            replanned_unit_ids |= set(updated_hh["household_id"].dropna())
+        if unit_col in updated_plans.columns:
+            replanned_unit_ids |= set(updated_plans[unit_col].dropna())
+    else:
+        unit_col = "person_id"
+        replanned_unit_ids = replanned_person_ids
+
     combined_plans = _combine_historical_and_new_plans(
-        original_plans, updated_plans, replanned_person_ids
+        original_plans, updated_plans, replanned_unit_ids, unit_col=unit_col
     )
     combined_plans, surviving_summary = _prune_plans_to_memory_limit(
-        combined_plans, cfg.max_plans_memory
+        combined_plans, cfg.max_plans_memory, unit_col=unit_col
     )
     combined_plans = _select_active_plans(
-        combined_plans, surviving_summary, replanned_person_ids, cfg
+        combined_plans,
+        surviving_summary,
+        replanned_unit_ids,
+        cfg,
+        unit_col=unit_col,
     )
     plans_final = _finalize_and_merge_freight_plans(combined_plans, freight_plans)
 
