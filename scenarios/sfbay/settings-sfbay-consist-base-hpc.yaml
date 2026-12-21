@@ -210,13 +210,13 @@ infrastructure:
   singularity_images:
     urbansim: docker://jdcaicedo/urbansim_demos:v0.1.1
     atlas: docker://ghcr.io/lbnl-science-it/atlas:sfb-v2.0.12
-    activitysim: docker://zaneedell/activitysim:0.2.18
+    activitysim: docker://zaneedell/activitysim:0.2.19
     beam: docker://zaneedell/beam:1.1.0
   docker_images:
     urbansim: jdcaicedo/urbansim_demos:v0.1.1
     atlas: ghcr.io/lbnl-science-it/atlas:sfb-v2.0.12
     beam: zaneedell/beam:1.1.0
-    activitysim: zaneedell/activitysim:0.2.18
+    activitysim: zaneedell/activitysim:0.2.19
     polaris: tbd
   docker_config:
     stdout: false
@@ -298,11 +298,11 @@ activitysim:
     initial_skims:
       mode: strict
       expectation:
-        kind: declared_digest
-        identity: "sha256:file:0756eac22a50d015ed24367bef02f1655087afb9a8a1f988e8cf44ab15ffdc38"
-        source_label: "full sfbay skims with toll-repaired SOV/SOVTOLL"
-        source_uri: "/global/home/groups-sw/pc_beamcore/skims/sfbay-base-skims.omx"
-        provenance_sidecar_path: "/global/home/groups-sw/pc_beamcore/skims/sfbay-base-skims.omx.provenance.json"
+        kind: prior_run
+        expected_run_id: skim_zero_od_repair_20261219-232438
+        artifact_key: output_skims
+        direction: output
+        expected_bytes_path: /global/home/groups-sw/pc_beamcore/skims/sfbay-base-skims-zero-od-repaired.omx
   region_mappings:
     region_to_subdir:
       austin: austin

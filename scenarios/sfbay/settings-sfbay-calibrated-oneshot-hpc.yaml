@@ -1,0 +1,39 @@
+# =============================================================================
+# PILATES Configuration File (Inherited Format)
+# SFBay One-Shot ActivitySim -> BEAM Verification of Calibrated Configs
+# - 250k ActivitySim household sample (~9% of SFBay, matching FC07 capacity)
+# - 1 supply-demand iteration (one-shot ActivitySim -> BEAM capacity check)
+# - Strict prior-run Consist admission of zero-OD-repaired SFBay skims
+# - ActivitySim zaneedell/activitysim:0.2.19 (assign_in_place int-widening fix)
+# - BEAM zaneedell/beam:1.1-beta-v261220 (PR #3948 scoring/parking + MultiJDEQSim toll_choice)
+# =============================================================================
+
+base: scenarios/sfbay/settings-sfbay-consist-base-hpc.yaml
+
+run:
+  start_year: 2017
+  end_year: 2017
+  supply_demand_iters: 1
+  output_run_name: consist-sfbay-calibrated-oneshot-2017
+  models:
+    land_use: null
+    vehicle_ownership: null
+    activity_demand: activitysim
+    travel: beam
+
+infrastructure:
+  singularity_images:
+    activitysim: docker://zaneedell/activitysim:0.2.19
+    beam: docker://zaneedell/beam:1.1-beta-v261220
+  docker_images:
+    activitysim: zaneedell/activitysim:0.2.19
+    beam: zaneedell/beam:1.1-beta-v261220
+
+activitysim:
+  household_sample_size: 250000
+  num_processes: 20
+
+beam:
+  config: scenarios/sfbay-pilates-toll-choice-trial.conf
+  sample: 1.0
+  memory: 150g
