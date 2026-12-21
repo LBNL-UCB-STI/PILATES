@@ -506,3 +506,35 @@ def test_native_beam_full_skim_converts_final_skims_omx(tmp_path: Path) -> None:
     assert raw_sidecar["producer"]["step"] == "beam_full_skim"
     assert final_sidecar["producer"]["step"] == "beam_full_skim"
     assert raw_sidecar["identity"] != final_sidecar["identity"]
+
+
+def test_synthesize_static_distance_matrices_per_cell_zero_fallback(
+    tmp_path: Path,
+) -> None:
+    """Zero cells in WALK_DIST/BIKE_DIST must fall back per-cell to SOV_DIST/DISTWALK."""
+    from pilates.beam.full_skim_converter import (
+        FullSkimConversionConfig,
+        _synthesize_static_distance_matrices,
+    )
+
+    omx_path = tmp_path / "static_dist.omx"
+    sov = np.array([[0.5, 2.0], [3.0, 0.4]], dtype=np.float32)
+    walk = np.array([[0.0, 2.2], [0.0, 0.0]], dtype=np.float32)
+    bike = np.array([[0.6, 0.0], [0.0, 0.0]], dtype=np.float32)
+    zeros = np.zeros_like(sov)
+
+    with h5py.File(omx_path, "w") as f:
+        data = f.create_group("data")
+        data.create_dataset("SOV_DIST__AM", data=sov)
+        data.create_dataset("WALK_DIST__AM", data=walk)
+        data.create_dataset("BIKE_DIST__AM", data=bike)
+        _synthesize_static_distance_matrices(
+            data, ("AM",), zeros, FullSkimConversionConfig()
+        )
+        np.testing.assert_allclose(data["DIST"][:], sov)
+        np.testing.assert_allclose(
+            data["DISTWALK"][:], np.array([[0.5, 2.2], [3.0, 0.4]], dtype=np.float32)
+        )
+        np.testing.assert_allclose(
+            data["DISTBIKE"][:], np.array([[0.6, 2.2], [3.0, 0.4]], dtype=np.float32)
+        )

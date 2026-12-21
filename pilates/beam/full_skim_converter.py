@@ -1197,12 +1197,14 @@ def _synthesize_static_distance_matrices(
         return
     ref_tp = _resolve_reference_dist_period(time_periods, cfg.reference_dist_period)
     sov_dist_ref = _read_matrix_or_default(dst_data, f"SOV_DIST__{ref_tp}", zero_matrix)
-    walk_dist_ref = _read_matrix_or_default(
+    walk_dist_raw = _read_matrix_or_default(
         dst_data, f"WALK_DIST__{ref_tp}", sov_dist_ref
     )
-    bike_dist_ref = _read_matrix_or_default(
+    walk_dist_ref = np.where(walk_dist_raw > 0, walk_dist_raw, sov_dist_ref)
+    bike_dist_raw = _read_matrix_or_default(
         dst_data, f"BIKE_DIST__{ref_tp}", walk_dist_ref
     )
+    bike_dist_ref = np.where(bike_dist_raw > 0, bike_dist_raw, walk_dist_ref)
 
     _write_matrix(
         dst_data,
