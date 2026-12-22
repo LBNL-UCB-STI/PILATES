@@ -15,9 +15,9 @@ run:
 
 infrastructure:
   singularity_images:
-    beam: docker://zaneedell/beam:1.1-beta-v261221-4
+    beam: docker://zaneedell/beam:1.1-beta-v261221-5
   docker_images:
-    beam: zaneedell/beam:1.1-beta-v261221-4
+    beam: zaneedell/beam:1.1-beta-v261221-5
 
 beam:
   full_skim:
