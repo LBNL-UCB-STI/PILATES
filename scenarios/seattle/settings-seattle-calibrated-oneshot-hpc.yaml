@@ -1,0 +1,47 @@
+# =============================================================================
+# PILATES Configuration File (Inherited Format)
+# Seattle One-Shot ActivitySim -> BEAM Verification of Calibrated Configs
+# - 100k ActivitySim household sample (matching spline32 calibration sample)
+# - 1 supply-demand iteration (one-shot ActivitySim -> BEAM verification)
+# - Strict prior-run Consist admission of converted drive_transit-repaired Seattle skims (v2)
+# - ActivitySim zaneedell/activitysim:0.2.19 (assign_in_place int-widening fix)
+# - BEAM zaneedell/beam:1.1-beta-v261221-5 (PR #3948 + PR #3953 + PR #3954 + r5 v4.13.beta.6)
+# =============================================================================
+
+base: scenarios/seattle/settings-seattle-consist-hpc.yaml
+
+run:
+  start_year: 2017
+  end_year: 2017
+  supply_demand_iters: 1
+  output_run_name: consist-seattle-calibrated-oneshot-v1-2017
+  models:
+    land_use: null
+    vehicle_ownership: null
+    activity_demand: activitysim
+    travel: beam
+
+infrastructure:
+  singularity_images:
+    activitysim: docker://zaneedell/activitysim:0.2.19
+    beam: docker://zaneedell/beam:1.1-beta-v261221-5
+  docker_images:
+    activitysim: zaneedell/activitysim:0.2.19
+    beam: zaneedell/beam:1.1-beta-v261221-5
+
+activitysim:
+  household_sample_size: 100000
+  num_processes: 20
+  admission:
+    initial_skims:
+      mode: strict
+      expectation:
+        kind: prior_run
+        expected_run_id: skim_drive_transit_repair_seattle_converted_20261223-152526
+        artifact_key: repaired_skims
+        direction: output
+        expected_bytes_path: /global/home/groups-sw/pc_beamcore/skims/seattle-base-skims-drive-transit-repaired-v2.omx
+
+beam:
+  sample: 1.0
+  memory: 150g
