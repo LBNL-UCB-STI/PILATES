@@ -10,6 +10,10 @@
 
 base: scenarios/seattle/settings-seattle-consist-hpc.yaml
 
+shared:
+  database:
+    path: /global/home/groups-sw/pc_beamcore/database/provenance_seattle.duckdb
+
 run:
   start_year: 2017
   end_year: 2017
