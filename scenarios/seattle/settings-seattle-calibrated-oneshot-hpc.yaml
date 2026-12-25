@@ -47,5 +47,6 @@ activitysim:
         expected_bytes_path: /global/home/groups-sw/pc_beamcore/skims/seattle-base-skims-drive-transit-repaired-v2.omx
 
 beam:
+  config: seattle-pilates-base.conf
   sample: 1.0
   memory: 150g
